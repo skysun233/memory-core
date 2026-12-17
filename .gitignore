@@ -1,0 +1,10 @@
+/data/*
+!/data/dict.txt
+/vendor/
+/vendor.zip
+/node_modules/
+/.env*
+*.log
+*.bak
+*.tmp
+*.zip

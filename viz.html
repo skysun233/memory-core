@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>记忆银河 · Memory Core</title>
+  <link rel="stylesheet" href="viz.css">
+  <script defer src="galaxy.js"></script>
+  <script defer src="viz.js"></script>
+  <script defer src="trial.js"></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">✧</span>
+      <div>
+        <p class="wordmark">MEMORY CORE</p>
+        <h1>记忆银河</h1>
+      </div>
+    </div>
+    <div class="source">
+      <span id="source" class="source-status" role="status">正在加载</span>
+      <button type="button" class="import" id="trial-open">诊断</button>
+      <button type="button" class="import" id="import">导入记忆文件</button>
+      <input type="file" id="file" accept=".json,application/json" hidden>
+    </div>
+  </header>
+
+  <main>
+    <div class="summary" aria-label="当前视图统计">
+      <div class="metric"><span>记忆</span><strong id="total">—</strong></div>
+      <div class="metric"><span>会话</span><strong id="chatCount">—</strong></div>
+      <div class="metric"><span>活跃 / 归档</span><strong id="activity">—</strong></div>
+      <div class="metric date-range"><span>记录时间</span><strong id="range">—</strong></div>
+    </div>
+    <p id="notice" class="notice" role="status" hidden></p>
+
+    <div class="workspace">
+      <section class="map" aria-labelledby="mapTitle">
+        <canvas id="sky" tabindex="0" aria-label="银河星图。方向键平移，加号和减号缩放，Home 复位。" aria-describedby="graphHint"></canvas>
+        <div class="map-header">
+          <div class="map-heading">
+            <h2 id="mapTitle">银河视图</h2>
+            <p id="graphHint">会话沿旋臂分布 · 连线表示共享关键词</p>
+            <p id="motionNotice" class="motion-notice" role="status" hidden></p>
+          </div>
+          <div class="tools" aria-label="视角与图层">
+            <button id="motion" type="button" aria-label="暂停银河转动">暂停</button>
+            <button id="sideView" type="button" aria-pressed="false" title="切换银河侧视">侧视</button>
+            <button id="lines" type="button" aria-pressed="true">连线</button>
+            <button id="labels" type="button" aria-pressed="true">会话名</button>
+          </div>
+        </div>
+        <p id="mapEmpty" class="map-empty" hidden>当前筛选下没有记忆</p>
+        <div class="map-footer">
+          <div class="legend" aria-label="记忆权重图例">
+            <span><i class="dot scar"></i>永久</span>
+            <span><i class="dot high"></i>重要</span>
+            <span><i class="dot regular"></i>普通</span>
+            <span><i class="dot archived"></i>归档</span>
+          </div>
+          <div class="tools zoom" aria-label="缩放">
+            <button id="zoomOut" type="button" aria-label="缩小">−</button>
+            <output id="zoomLevel" aria-label="缩放比例">100%</output>
+            <button id="zoomIn" type="button" aria-label="放大">+</button>
+            <button id="fit" type="button" aria-label="复位视图" title="复位视图">⤢</button>
+          </div>
+        </div>
+      </section>
+
+      <aside class="explorer" aria-labelledby="exploreTitle">
+        <div class="explorer-head">
+          <h2 id="exploreTitle">记忆探索</h2>
+          <label class="search">
+            <span class="search-icon" aria-hidden="true"></span>
+            <input type="search" id="search" placeholder="搜索关键词、发言人或标签" aria-label="搜索关键词、发言人或标签">
+          </label>
+          <div class="filters">
+            <select id="chat" aria-label="筛选会话"><option value="">全部会话</option></select>
+            <select id="filter" aria-label="筛选记忆"><option value="">全部记忆</option><option value="active">活跃</option><option value="archived">已归档</option><option value="important">重要及永久</option><option value="due">含到期时间</option></select>
+          </div>
+        </div>
+
+        <div id="browse" class="browse">
+          <div class="list-head"><h3 id="listTitle">最近记忆</h3><span id="matchCount" role="status"></span></div>
+          <div id="results" class="results" aria-labelledby="listTitle"></div>
+        </div>
+        <div id="detail" class="detail" hidden>
+          <div class="detail-head">
+            <button type="button" id="back" class="quiet">← 返回列表</button>
+            <button type="button" id="locate" class="quiet">定位星点</button>
+          </div>
+          <div class="detail-scroll">
+            <div id="detailMeta" class="detail-meta"></div>
+            <h3 id="detailTitle" tabindex="-1"></h3>
+            <p id="detailText" class="detail-text"></p>
+            <dl id="detailStats" class="detail-stats"></dl>
+            <section id="versionsSection" class="related" hidden>
+              <h3>事实版本</h3>
+              <ol id="versions" class="versions"></ol>
+            </section>
+            <section id="relatedSection" class="related" hidden>
+              <h3>关联记忆</h3>
+              <div id="related"></div>
+            </section>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <footer class="app-footer">
+      <span>文件仅在当前浏览器中读取</span>
+      <span>拖动平移 · 滚轮缩放 · 筛选和查看时暂时停转</span>
+    </footer>
+  </main>
+  <dialog id="trial" aria-labelledby="trial-title">
+    <button id="trial-close" class="import" type="button">关闭</button>
+    <p class="wordmark">MEMORY CORE · LOCAL</p>
+    <h2 id="trial-title">记忆诊断</h2>
+    <p>在插件设置开启 memoryDiagnostics 并重载后，选择本机 data 目录下的 memory-trial.json。仅显示最近 80 个阶段，不含聊天原文。相同短编号代表同一条记录，重载后编号重置。</p>
+    <button class="import" type="button" id="trial-load">选择诊断快照</button>
+    <input id="trial-file" hidden type="file" accept=".json">
+    <p id="trial-state" role="status"></p>
+    <ol id="trial-rows"></ol>
+    <p>已注入表示插件写入了提示词。回复模型是否采用，需要对照实际回复。</p>
+  </dialog>
+</body>
+</html>
