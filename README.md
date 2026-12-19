@@ -2,6 +2,8 @@
 
 **QQ Agent 的中文长期记忆插件 · dev 开发分支**
 
+第一次参与开发，请先读 [开发交接文档](HANDOFF.md)。里面有消息处理流程、模块入口、测试方法、已知不足和下一步建议。
+
 这里是下一版的协作分支。稳定版仍为 [main](https://github.com/skysun233/memory-core/tree/main) 上的 3.0Elite。
 
 ## 正在开发
