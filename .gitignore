@@ -8,3 +8,11 @@
 *.bak
 *.tmp
 *.zip
+/config.json*
+/bridge.mjs
+/memory-core-bridge.mjs
+**/memory-core.json*
+**/memory-core-vectors.json*
+**/memory-trial.json*
+**/archive/
+*.jsonl

@@ -3,6 +3,7 @@ import { layerSummary } from './src/layer-recall.js';
 import { eventSignal } from './src/episode-course.js';
 import { careBoundary,retiredTopic } from './src/care.js';
 import { dialogueUpdate } from './src/dialogue.js';
+import { threadRecall } from './src/thread-recall.js';
 import { identifier, agreesWithTarget, binding, conversationAdvice, interaction, mediaRecall, updateMedia, recordSentMedia, applyExecution } from './src/continuity.js';
 export { conversationAdvice } from './src/continuity.js';
 import { createHmac, randomBytes } from 'node:crypto';
@@ -50,6 +51,7 @@ const audiences = new Map();
 const sentStates = new Map();
 const trialFile=path.join(ROOT,'data','memory-trial.json');
 let trial=null, trialTimer, trialSalt;
+let dailyLog;
 let relationshipOptions={};
 function trialRef(key,event){
   if(!trial||!event?.id)return '';
@@ -504,6 +506,7 @@ function contextMapSet(map, id, value) {
 }
 
 export function setup(api) {
+  dailyLog=typeof api?.log==='function'?api.log.bind(api):undefined;
   const log = (...args) => (api?.log ? api.log(...args) : console.log(...args));
   const settings = normalizeExtremeSettings(api?.config?.());
   relationshipOptions={affinityEnabled:settings?.affinityEnabled!==false,botMoodEnabled:settings?.botMoodEnabled!==false};
@@ -664,6 +667,52 @@ export function setup(api) {
   });
 }
 
+// A preview is not an injection. Do not consume the capture, record hits,
+// start a cooldown, or give the calling host any of the remembered text.
+const priorityThreads=new Set(['dailyUpdate','dailyExchange','dialogue','memberUpdate','care','scene','follow']);
+function backedByHistory(result,member,at){
+  return !!(result?.prompt && result.moment && priorityThreads.has(result.thread) &&
+    result.used?.includes(result.moment) && result.used.every(e=>
+      e.at<at && !e.removed && !e.dialogueExcluded && !e.layerWithdrawn && !e.layerUncertain &&
+      !e.repeatSpeakers?.length && !(e.repeatCount>1) &&
+      (e.kind===KIND.SELF ? e.recipientId===member && e.sourceId?.startsWith('out:') :
+       e.speakerId===member && e.sourceId?.startsWith('in:'+member+':'))));
+}
+export function hasReliableGroupRecall({chatKey,sessionId,senderId,mid,text}={}){
+  const captured=triggers.get(sessionId),key=normalizeKey(chatKey);
+  if(!store || !key?.startsWith('group:') || !sessionId || captured?.key!==key ||
+      captured.entries.length!==1 || !identifier(senderId) || mid==null)return false;
+  const entry=captured.entries[0],member=String(senderId),now=Date.now();
+  if(!entry || isSelfEntry(entry) || !safeTrigger(entry) || layerGuard(entry) || entry.atMe ||
+     String(entry.senderId)!==member || String(entry.mid)!==String(mid) || entry.text!==text ||
+     typeof text!=='string' || text.length>100 || authored(entry)!==text.trim() ||
+     !Number.isFinite(entry.ts) || entry.ts>now || now-entry.ts>300000)return false;
+  const source=groupSourceId(entry),parent=captured.parents?.get(source);
+  if(!parent || captured.recalled?.includes(source))return false;
+  const current=store.eventBySource(key,source);
+  if(current?.id!==parent || current.speakerId!==member || current.text!==text.trim() ||
+     current.removed || current.layerWithdrawn || current.dialogueExcluded || current.repeatCount>1)return false;
+  const recentReplies=store.db.chats[key].events.slice(-128).filter(e=>e.kind===KIND.SELF);
+  if(!conversationAdvice(entry,{proactive:true,now,recentReplies}).allow)return false;
+  const result=threadRecall(store,key,text.trim(),{mode:'ambient',speakerId:member,now,
+    maxChars:charBudget,currentSourceId:source,botMentions:entry.atNames,
+    excludeSourceIds:[source,...(captured.recalled||[])]});
+  return backedByHistory(result,member,current.at);
+}
+
+// Optional host integration for ordinary group messages that already passed
+// mute, rate, duplicate and routing checks. The host still owns actual sending.
+export function chooseGroupJoin(ctx, {eligible=false, baseChance=10, recallChance=15, random=Math.random}={}) {
+  if(eligible!==true || !ctx?.chatKey?.startsWith('group:') ||
+     !Number.isFinite(baseChance) || baseChance<=0 || baseChance>100 ||
+     !Number.isFinite(recallChance) || recallChance<0 || recallChance>100)return 'skip';
+  const roll=random();
+  if(!Number.isFinite(roll) || roll<0 || roll>=1)return 'skip';
+  if(roll<baseChance/100)return 'ordinary';
+  if(roll>=recallChance/100)return 'skip';
+  try{return hasReliableGroupRecall(ctx)?'recall':'skip'}catch{return 'skip'}
+}
+
 export const hooks = {
   'before-context'(ctx = {}) {
     const key = normalizeKey(ctx.chatKey);
@@ -703,6 +752,12 @@ export const hooks = {
     const key = normalizeKey(ctx.chatKey);
     if (!key || !store || !Array.isArray(ctx.messages)) return;
     const capture = triggers.get(ctx.sessionId);
+    if(ctx.requireRecall){
+      const supplied=ctx.triggerEntries;
+      if(!capture || !ctx.proactive || !Array.isArray(supplied) || supplied.length!==1 ||
+         capture.entries.length!==1 || !supplied[0] || supplied[0].text!==capture.entries[0].text ||
+         layerGuard(supplied[0]) || !conversationAdvice(supplied[0],{proactive:true}).allow)return;
+    }
     if(capture && capture.key!==key)return;
     const entries = capture?.entries ?? normalizeTriggers(ctx.triggerEntries);
     triggers.delete(ctx.sessionId);
@@ -751,6 +806,7 @@ export const hooks = {
       excludeSourceIds: [...excluded.filter(Boolean), ...(capture?.recalled || [])],
       speakerId: latest?.senderId && String(latest.senderId),
       currentSourceId: group && inbound.length===1 ? groupSourceId(latest) : undefined,
+      botMentions: group && inbound.length===1 ? latest?.atNames : undefined,
       ...relationshipOptions,
       allowStory: safeTrigger(latest),
       unsafeLayer: layerGuard(latest),
@@ -760,6 +816,7 @@ export const hooks = {
     };
     const before=trial && extremeEngine?.semanticStats?.()?.queries;
     const initial = mediaRecall(target.db.chats[key],key,latest,query,Date.now()) ?? retrieveMemory(target, key, query, options);
+    if(ctx.requireRecall && (!group || !backedByHistory(initial,options.speakerId,latest.ts)))return;
     if(trial){
       const after=extremeEngine?.semanticStats?.()?.queries;
       recordTrial('检索',{scope:group?'群聊':'私聊',evidence:initial.used.length,
@@ -768,7 +825,7 @@ export const hooks = {
         ms:Math.round(performance.now()-started),state:initial.moment?'旧事':initial.prompt?'有证据':'无提示'});
     }
     const generation = setupGeneration;
-    const inject = ({ prompt, moment, used, exchange }) => {
+    const inject = ({ prompt, moment, used, exchange, thread }) => {
       if(exchange && (store!==target || !safeTrigger(latest) || !confirmExchange(target,key,query,
         {...options,budget:options.maxChars},{prompt,used})))return;
       if (!prompt || generation !== setupGeneration) return;
@@ -780,6 +837,10 @@ export const hooks = {
       // Count actual context injection, not background scans or explicit searches.
       if (moment && !moment.removed && store === target) {
         moment.momentShownAt = Date.now();
+        if(thread==='dailyUpdate'||thread==='dailyExchange'){
+          // This records prompt injection only, never message content or a send receipt.
+          try{dailyLog?.(thread==='dailyExchange'?'日常联想已注入 · 共同对话':'日常联想已注入 · 本人近况')}catch{}
+        }
         if(exchange)for(const event of used)if(event.kind===KIND.SELF)event.momentShownAt=moment.momentShownAt;
         target.flush();
       }
@@ -884,6 +945,7 @@ export function available() {
 }
 
 export function dispose() {
+  dailyLog=undefined;
   saveTrial();trial=null;
   setupGeneration++;
   privateReranker = null;

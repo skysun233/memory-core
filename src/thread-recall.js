@@ -8,6 +8,7 @@ import { aliasKeys } from './store.js';
 import { courseIntent,courseRecall } from './episode-course.js';
 import { avoidCallback,careBoundary,careIntent,careHint,retiredTopic,presentFeeling } from './care.js';
 import { dialogueHint,returnToActivity } from './dialogue.js';
+import { dailyCue,dailyHint } from './daily-links.js';
 
 const {project,expressed,mentionsFeeling}=globalThis.MemoryLayers;
 const day=86400000;
@@ -121,11 +122,14 @@ const desc={
  follow:'先回应这次的新进展。旧事仅供参考，不暗示仍有旧情绪，不推断成功原因。'
 };
 export function threadRecall(store,key,request,options={}){
-  if(!request || request.length>100 || request.length<3 || options.replyMessageId!=null)return;
+  if(!request || request.length>100 || request.length<2 || options.replyMessageId!=null)return;
+  const daily=key.startsWith('group:') && options.mode==='ambient' && options.currentSourceId &&
+    options.allowExchange!==false && dailyCue(request,options.botMentions);
+  if(request.length<3&&!daily)return;
   const course=courseIntent(request);
   const care=!course && options.mode==='ambient' && (careIntent(request) ||
     key.startsWith('group:') && options.currentSourceId && returnToActivity(request) ||
-    options.currentSourceId && presentFeeling(request) && {presentOnly:true,phase:'nervous',anchors:[]});
+    options.currentSourceId && presentFeeling(request) && {presentOnly:true,phase:'nervous',anchors:[]} || daily);
   if(request.length<5&&!care)return;
   if(!course && !care &&
     !/聊|说|回|讲|谈|提|想起|心情|心态|感受|情绪|变化|终于|总算|紧张|松了口气|好多了|不再|不怕|放下了|放心了|轻松|释然/u.test(request))return;
@@ -206,6 +210,10 @@ export function threadRecall(store,key,request,options={}){
   if(care){
     const current=group && options.currentSourceId && options.excludeSourceIds?.includes(options.currentSourceId) &&
       rows.find(r=>r.e.sourceId===options.currentSourceId && r.text===request);
+    if(care.daily){
+      return dailyHint({cue:care,request,current,rows,chat,member,now,closedAt,cutoff:cutoffTurn,
+        safe:r=>eligible(r,options),max:options.maxChars??600});
+    }
     if(current && !care.presentOnly){
       const dialogue=dialogueHint({cue:care,request,current,rows,chat,member,now,closedAt,cutoff:cutoffTurn,
         safe:r=>eligible(r,options),max:options.maxChars??600});
