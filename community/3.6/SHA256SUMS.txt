@@ -1,0 +1,3 @@
+616670bf5f468c31ac52cfd6f9a97883a1be2725b01211b83cb281dcf487da10  memory-core-3.6.0-community.1-full.zip
+8334febe13084a6936c0e064e0f992cf7923744401af78bfac0dcaef19fc5e8d  memory-core-3.6.0-community.1-source.zip
+6b17b02a3f72e9b76db1fc4ff89dcd0100ec4daae2a1a77703f1aa93661e4804  memory-core-3.6.0-community.1-CHANGELOG.md
