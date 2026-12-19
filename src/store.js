@@ -428,6 +428,12 @@ export class MemoryStore {
 
   // ── 写入 ──────────────────────────────────────────────────
 
+  ensureChat(chatKey, at) {
+    const key = normalizeKey(chatKey);
+    if (!key) throw new Error('缺少会话');
+    return this.db.chats[key] ??= { events: [], facts: {}, terms: {}, ledger: [], meta: { createdAt: at, updatedAt: at, eventCount: 0 } };
+  }
+
   /** 写入一条事件。返回创建/更新的 event 对象。 */
   add(chatKey, {
     at = Date.now(), kind = KIND.STATEMENT, who = '', text = '', weight = WEIGHT.NORMAL,
@@ -436,10 +442,7 @@ export class MemoryStore {
   } = {}) {
     const key = normalizeKey(chatKey);
     if (!key || typeof text !== 'string' || !text.trim() || !Number.isFinite(at)) return null;
-    if (!this.db.chats[key]) {
-      this.db.chats[key] = { events: [], facts: {}, terms: {}, ledger: [], meta: { createdAt: at, updatedAt: at, eventCount: 0 } };
-    }
-    const chat = this.db.chats[key];
+    const chat = this.ensureChat(key,at);
 
     const body = text.slice(0, this.maxTextLength);
     const group = key.startsWith('group:');

@@ -57,6 +57,7 @@ export function matchReply(store,key,query,options) {
   const duration = /多久|多长时间|几分钟|几个小时|几天|多长的时间/u.test(query);
   const unit = /(?:几|多少)([箱件本封杯张次趟袋只条页斤个])/u.exec(query)?.[1];
   const amount = unit && new RegExp('[零〇一二两三四五六七八九十百千\\d]+'+unit,'u');
+  const measured=direct && !group && /多重|体重|多少斤|几公斤|几千克/u.test(query);
   const normalized=clean(query);
   const paired = perspective(normalized).match(/(?:陪|帮|给|替|带|教|劝|提醒)你|人少/gu) || [];
   const tokens = [...new Set([...fragments(query), ...paired])];
@@ -91,7 +92,8 @@ export function matchReply(store,key,query,options) {
       || exclusions.has(event.text.trim()) || excludedIds.has(event.sourceId)
       || (day && !sameDay(day,event.at))) continue;
     const text=clean(event.text);
-    if ((asksClock && !clock.test(text)) || (duration && !span.test(text))) continue;
+    if ((asksClock && !clock.test(text)) || (duration && !span.test(text)) ||
+      (measured && !/[零〇一二两三四五六七八九十百千\d]+(?:\.\d+)?(?:斤|公斤|千克|克|kg)/iu.test(text))) continue;
     count++;
     const parent=parents.get(event.replyTo || (key==='bench' ? 'turn:'+event.turn+':user' : null));
     if(group && event.replyTo && !parent)continue;
@@ -123,7 +125,8 @@ export function matchReply(store,key,query,options) {
   for (const {event,hits,text,from,enumeration,objects} of pool) {
     const used=new Set();
     const inReply=hits.filter(t=>text.includes(t) || objects.some(m=>m[0]===t));
-    const hasUnit=amount && amount.test(text);
+    const hasUnit=amount && amount.test(text) || (measured && hits.some(t=>t.length>=2 &&
+      !/体重|多重|多少|公斤|几斤|千克/u.test(t)&&df.get(t)===1));
     const hasDate=asksReturn && /借|归还|拿回来|还书/u.test(text) && /前|后|周|月|号|天/u.test(text);
     const hasAdvice=asksAdvice && /先|再|可以|记得|别|不妨|试试|要不|最好/u.test(text);
     // A name can be entirely absent from the question. Require a unique
@@ -132,7 +135,10 @@ export function matchReply(store,key,query,options) {
       && /起名|取名|取个|起个|叫什么|取一个|起一个/u.test(from)
       && /(?:就叫|取名|叫做|名字叫|叫它|我给.{0,6}起名)[「“"]?[\p{L}\d]{2,12}/u.test(text)
       && hits.some(t=>t.length>=3 && from.includes(t) && df.get(t)===1 && !/什么|名字|给我|帮我|起名|取名|叫啥|叫什么|你给|那只|那个/u.test(t));
-    if (!linkedName && !inReply.length && !hasUnit && !hasAdvice && !hasDate) continue;
+    const linkedTime=direct && !group && from && (asksClock || duration) &&
+      hits.some(t=>from.includes(t)&&df.get(t)===1&&!/几点|几天|多久|时候|分钟|小时|那会|具体|时间/u.test(t)) &&
+      !/[?？]|听说|好像|有没有|如果/u.test(text);
+    if (!linkedName && !linkedTime && !inReply.length && !hasUnit && !hasAdvice && !hasDate) continue;
     let score=0, chars=0, longest=0, rare=false;
     for (const t of hits) {
       const pos=normalized.includes(t)?normalized.indexOf(t):perspective(normalized).indexOf(t);
@@ -171,7 +177,10 @@ export function matchReply(store,key,query,options) {
     if (direct && /上次|上回|刚才|当时|之前/u.test(query)) score+=5/(1+ageDays);
 
     score+=Math.min(9,Math.max(0,similarity-.34)*36);
-    scored.push({event,score,anchor:inReply[0] || hits[0]});
+    const measuredAnchor=hasUnit && !inReply.length && text.match(measured
+      ? /[零〇一二两三四五六七八九十百千\d]+(?:\.\d+)?(?:斤|公斤|千克|克|kg)/iu : amount)?.[0];
+    const timeAnchor=linkedTime && text.match(asksClock?clock:span)?.[0];
+    scored.push({event,score,anchor:inReply[0] || measuredAnchor || timeAnchor || hits[0]});
   }
   // With a clear paraphrase and no lexical winner use only the verified
   // assistant text, never the user half of the pair or another person's reply.

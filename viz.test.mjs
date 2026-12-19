@@ -94,6 +94,8 @@ function createViewer({ reduceMotion = true, storage = new Map() } = {}) {
     cancelAnimationFrame() { frame = null; },
   });
   vm.runInContext(galaxy, sandbox);
+  vm.runInContext(fs.readFileSync(new URL('./src/layers.js',import.meta.url),'utf8'),sandbox);
+  vm.runInContext(fs.readFileSync(new URL('./src/health.js',import.meta.url),'utf8'),sandbox);
   vm.runInContext(script, sandbox);
   resize();
   const draw = (time = 0) => {
@@ -314,12 +316,51 @@ test('文件导入保留原始文本，同时无效数据不会覆盖已打开�
   assert.match(ui.get('notice').textContent, /缺少事件列表/);
 });
 
+test('健康扫描显示当前导入文件的计数，隐藏已撤回内容',async()=>{
+  const ui=createViewer();
+  await ui.load(JSON.stringify({version:2,chats:{'group:1':{events:[
+    {id:'1',text:'仍在',at:Date.now(),who:'甲',speakerId:'a',sourceId:'in:a:1'},
+    {id:'2',text:'撤回了',removed:true,who:'乙'}]}}}));
+  let shown=false;
+  ui.get('health').showModal=()=>{shown=true};
+  ui.get('health-open').dispatch('click');
+  assert(shown);
+  assert.equal(ui.get('total').textContent,'1');
+  assert.match(ui.get('health-summary').textContent,/1 条记录/);
+  assert.equal(ui.get('health-counts').children.length,20);
+});
+
+test('八层筛选联动同名时间线，清空筛选并重新导入时不残留人物',async()=>{
+  const ui=createViewer(),at=Date.now()-100;
+  const data=JSON.stringify({version:2,chats:{'group:1':{events:[
+    {id:'1',text:'我很开心',at,who:'小雨',speakerId:'a',sourceId:'in:a:1'},
+    {id:'2',text:'我喜欢听歌',at,kind:'preference',who:'小雨',speakerId:'b',sourceId:'in:b:2'},
+    {id:'3',text:'我明天帮你整理照片。',at:at+1,kind:'self',replyTo:'1',recipientId:'a',
+      tags:['来源:已发送'],verified:'sha256:'+'f'.repeat(64)}
+  ]}}});
+  await ui.load(data);
+  const lens=k=>ui.get('layers').children.find(x=>x.getAttribute('data-layer')===k).dispatch('click');
+  assert.equal(ui.get('layers').children.length,9);
+  lens('future');
+  assert.equal(ui.get('total').textContent,'1');
+  ui.get('results').children[0].dispatch('click');
+  assert(ui.get('badges').children.length>=4);
+  ui.get('timeline').dispatch('click');
+  assert.equal(ui.get('total').textContent,'2');
+  assert.equal(ui.get('listTitle').textContent,'成员时间线');
+  lens('semantic');
+  assert.equal(ui.get('total').textContent,'0');
+  await ui.load(data);
+  assert.equal(ui.get('total').textContent,'3');
+  assert.equal(ui.get('person').value,'');
+});
+
 test('真实旧版存储可加载，星点数与备份一致', async (t) => {
-  const database = new URL('./data/memory-core.json', import.meta.url);
+  const database = process.env.MEMORY_VIEWER_FIXTURE || new URL('./data/memory-core.json', import.meta.url);
   if (!fs.existsSync(database)) { t.skip('本地未放置记忆 JSON'); return; }
   const source = fs.readFileSync(database, 'utf8');
   const data = JSON.parse(source.replace(/^\uFEFF/, ''));
-  const expected = Object.values(data.chats).flatMap((chat) => chat.events).filter((event) => event?.text?.trim()).length;
+  const expected = Object.values(data.chats).flatMap((chat) => chat.events).filter((event) => event?.text?.trim()&&!event.removed&&!event.recalled&&!event.revoked&&!event.revokedAt).length;
   const ui = createViewer();
   await ui.load(source);
   ui.draw();

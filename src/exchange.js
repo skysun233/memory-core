@@ -22,7 +22,7 @@ const advice=/建议|试试|可以先|不妨|记得|注意|放松|稍微|不如|
 const personal=/我|咱们|按你|照你|又练|练会|学会|试过|试了|做到了|弄好|搞定|拼好|画完|写完|练成|打通|过关/u;
 const changed=/说错|改成|取消|作废|更正|记错|不是那个|换成|不用了|不做了|放弃了|算了吧|不喜欢|没说过|别再/u;
 const blocked=e=>!e || e.removed || e.revoked || e.recalled || e.editedAt || e.replaced || e.quote || e.quotedText || e.quoted || e.forwarded || e.private || e.noMemory || e.anonymous || e.tags?.includes('不可信资料');
-function plain(text,max){
+export function plain(text,max){
   if(typeof text!=='string'||!text.trim()||text.length>max||privateContent.test(text)||stop.test(text))return false;
   const v=inspectWrite(text);
   return v.allow&&!v.untrusted;
@@ -53,7 +53,7 @@ const milestone=/终于敢|总算敢|第一次(?:敢|能|独自|自己)|现在�
 const implicit=/终于敢|总算敢|第一次(?:敢|能|独自)|不再怕|练会|学会/u;
 const uncertain=/尚未|还没|没能|没敢|差点|并没|根本没|没学会|没有|不敢|失败|想要|希望|下次|计划|要是|准备|将来|听人说|别人家|等到|收到|买到|买了|到货|开张|关门|维修|修好|打扫|擦干净/u;
 
-function semanticExchange(pairs,query){
+export function semanticExchange(pairs,query){
   if(!pairs.length)return null;
   const pool=[...new Set(pairs.flatMap(x=>[x.parent,x.e]))];
   const scores=new Map(localRanks(pool,query,pool.length,'exchange').map(x=>[x.event,x.score]));

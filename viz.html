@@ -7,6 +7,8 @@
   <title>记忆银河 · Memory Core</title>
   <link rel="stylesheet" href="viz.css">
   <script defer src="galaxy.js"></script>
+  <script defer src="src/health.js"></script>
+  <script defer src="src/layers.js"></script>
   <script defer src="viz.js"></script>
   <script defer src="trial.js"></script>
 </head>
@@ -21,12 +23,21 @@
     </div>
     <div class="source">
       <span id="source" class="source-status" role="status">正在加载</span>
+      <button type="button" class="import" id="health-open">记忆健康</button>
       <button type="button" class="import" id="trial-open">诊断</button>
       <button type="button" class="import" id="import">导入记忆文件</button>
       <input type="file" id="file" accept=".json,application/json" hidden>
     </div>
   </header>
 
+  <dialog id="health" aria-labelledby="health-title">
+    <form method="dialog"><button class="import" aria-label="关闭记忆健康">关闭</button></form>
+    <p class="wordmark">MEMORY CORE</p>
+    <h2 id="health-title">记忆健康</h2>
+    <p id="health-summary"></p>
+    <dl id="health-counts"></dl>
+    <p>仅检查当前载入的文件。旧版缺失字段、已淘汰的原文和主动发言也可能产生提示。这里只列出待核对的记录数量，不会修改记忆。</p>
+  </dialog>
   <main>
     <div class="summary" aria-label="当前视图统计">
       <div class="metric"><span>记忆</span><strong id="total">—</strong></div>
@@ -36,13 +47,14 @@
     </div>
     <p id="notice" class="notice" role="status" hidden></p>
 
+    <nav id="layers" class="layers" aria-label="选择记忆层，同一条记忆可属于多层"></nav>
     <div class="workspace">
       <section class="map" aria-labelledby="mapTitle">
         <canvas id="sky" tabindex="0" aria-label="银河星图。方向键平移，加号和减号缩放，Home 复位。" aria-describedby="graphHint"></canvas>
         <div class="map-header">
           <div class="map-heading">
             <h2 id="mapTitle">银河视图</h2>
-            <p id="graphHint">会话沿旋臂分布 · 连线表示共享关键词</p>
+            <p id="graphHint">同一颗星可属于多层</p>
             <p id="motionNotice" class="motion-notice" role="status" hidden></p>
           </div>
           <div class="tools" aria-label="视角与图层">
@@ -54,11 +66,10 @@
         </div>
         <p id="mapEmpty" class="map-empty" hidden>当前筛选下没有记忆</p>
         <div class="map-footer">
-          <div class="legend" aria-label="记忆权重图例">
-            <span><i class="dot scar"></i>永久</span>
-            <span><i class="dot high"></i>重要</span>
-            <span><i class="dot regular"></i>普通</span>
-            <span><i class="dot archived"></i>归档</span>
+          <div class="legend" aria-label="星图图例">
+            <span><i class="link-sample"></i>回复</span>
+            <span><i class="link-sample faint"></i>同词</span>
+            <span>✧ 永久</span>
           </div>
           <div class="tools zoom" aria-label="缩放">
             <button id="zoomOut" type="button" aria-label="缩小">−</button>
@@ -78,6 +89,7 @@
           </label>
           <div class="filters">
             <select id="chat" aria-label="筛选会话"><option value="">全部会话</option></select>
+            <select id="person" aria-label="查看成员时间线"><option value="">全部成员</option></select>
             <select id="filter" aria-label="筛选记忆"><option value="">全部记忆</option><option value="active">活跃</option><option value="archived">已归档</option><option value="important">重要及永久</option><option value="due">含到期时间</option></select>
           </div>
         </div>
@@ -94,6 +106,8 @@
           <div class="detail-scroll">
             <div id="detailMeta" class="detail-meta"></div>
             <h3 id="detailTitle" tabindex="-1"></h3>
+            <div id="badges" class="badges"></div>
+            <button type="button" id="timeline" class="quiet" hidden>查看此人时间线 →</button>
             <p id="detailText" class="detail-text"></p>
             <dl id="detailStats" class="detail-stats"></dl>
             <section id="versionsSection" class="related" hidden>

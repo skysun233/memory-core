@@ -1,10 +1,19 @@
 # 记忆核心 · Memory Core
 
-**QQ Agent 的中文长期记忆插件 · 3.0 测试版**
+**QQ Agent 的中文长期记忆插件 · 3.0Elite 正式版**
 
 上午，群里两位都叫“小白”的成员，一个说今天要写代码，另一个说要配服务器。下午群消息已经刷过几千条，其中一位问「我今天主要忙什么来着？」记忆核心按群、成员 ID 和日期查找原话。如果他中途改了计划，问「现在」和问「上午」可以找回不同的记录。
 
-[下载 3.0 测试版](https://github.com/skysun233/memory-core/releases/tag/v3.0.0-beta.1) · [反馈问题](https://github.com/skysun233/memory-core/issues) · [MIT 许可](LICENSE)
+[下载 3.0Elite 完整包](https://github.com/skysun233/memory-core/releases/tag/v3.0Elite) · [八层记忆](八层记忆.md) · [群聊接入](群聊接入说明.md) · [反馈问题](https://github.com/skysun233/memory-core/issues) · [MIT 许可](LICENSE)
+
+## 3.0Elite 有什么新变化
+
+群友说正在准备毕业答辩，Bot 建议对着镜子练开场白。群里聊了一阵别的事，这位群友说“我照你说的对着镜子试了三次”。几天后他再次提到答辩，Bot 可以顺势鼓励一句。即使当时没有点 QQ 的引用按钮，只要宿主保留了可验证的发言人和回复记录，插件也能核对这几轮对话。
+
+- **分清谁参与了。** 只有成员自己的发言能对上时，提示只涉及这位成员的近况。缺少明确的 Bot 回应依据时，不声称陪伴过对方。
+- **分清事情到了哪一步。** 回顾准备、担忧、尝试、反馈和更正。“结束了”和“已经通过”分开判断。不能确认的情绪会标为背景。
+- **尊重边界。** 新增的关心提示不复述旧原话，遇到拒绝、撤回或归属冲突时会克制。接话仍由宿主控制。
+- **查看记忆。** 记忆星图按八层展示同一批记录，可检查来源、回复归属和撤回状态。原有 v2 记忆库可继续读取。
 
 ## 它会记住什么
 
@@ -21,10 +30,10 @@ QQ Agent 决定何时唤醒 Bot，回复模型决定最终措辞。插件在回�
 
 ## 安装
 
-1. 从 [Releases](https://github.com/skysun233/memory-core/releases/tag/v3.0.0-beta.1) 下载 `memory-core-3.0.0-beta.1-full.zip`。完整包内含中文向量模型和本地运行库，适合手动安装。GitHub 自动生成的 Source code 仅含源码。
+1. 从 [Releases](https://github.com/skysun233/memory-core/releases/tag/v3.0Elite) 下载 `memory-core-3.0Elite-full.zip`，并用 `SHA256SUMS.txt` 核对文件。完整包内含中文向量模型和本地运行库，适合手动安装。GitHub 自动生成的 Source code 仅含源码。
 2. 退出 QQ Agent。升级时先在插件目录外备份整个旧目录，尤其是 `data/`。使用定制多 Bot 桥接的实例需要先合并自己的入口和会话隔离逻辑。
 3. 将压缩包中的 `memory-core` 文件夹放入 `QQ Agent/resources/app/plugins/`。确认 `plugins/memory-core/skill.json` 与 `index.js` 同级。升级时保留原有记忆文件。
-4. 启动宿主，在插件管理中确认「记忆核心（3.0测试）」已启用。首次加载会解开 `vendor.zip`。只使用规则检索时可以从源码安装，并把 `semanticMode` 设为 `off`。
+4. 启动宿主，在插件管理中确认「记忆核心（3.0Elite）」已启用。首次加载会解开 `vendor.zip`。只使用规则检索时可以从源码安装，并把 `semanticMode` 设为 `off`。
 5. 用测试账号发「我今天主要是整理画册」，隔几轮再问「我今天主要忙什么来着？」。换个账号问同一句，检查是否只引用各自的记录。
 
 ## 设置与数据
@@ -42,7 +51,7 @@ QQ Agent 决定何时唤醒 Bot，回复模型决定最终措辞。插件在回�
 
 ## 接入与验证
 
-宿主需支持 `before-context`、`before-llm-messages` 和 `after-tool`，同一轮共享会话标识。群聊需要稳定的群和成员 ID、消息 ID、时间戳及撤回状态。共同经历还需要 `replyMessageId` 与 `session.sent[].messageId` 能对应。多个 Bot 请分开存储。仓库提供通用插件，宿主和特定账号的桥接由部署方维护。
+宿主需支持 `before-context`、`before-llm-messages` 和 `after-tool`，同一轮共享会话标识。群聊需要稳定的群和成员 ID、消息 ID、时间戳及撤回状态。直接引用要能对应 `replyMessageId` 与 `session.sent[].messageId`。无引用的共同对话需要同一发送会话绑定原消息和接收人，并由本人后续发言印证。多个 Bot 请分开存储。仓库提供通用插件，宿主和特定账号的桥接由部署方维护。
 
 在干净的源码目录中使用 Node.js 22.18 或更新版本运行测试。PowerShell 示例：
 

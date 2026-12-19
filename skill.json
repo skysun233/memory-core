@@ -1,10 +1,10 @@
 {
  "id": "memory-core",
- "name": "记忆核心（3.0测试）",
- "version": "3.0测试",
+ "name": "记忆核心（3.0Elite）",
+ "version": "3.0Elite",
  "apiVersion": 1,
  "category": "memory",
- "description": "本地记忆与语义召回，支持分成员教学、已发送原话核对、私聊可选模型精排。",
+ "description": "八层记忆与动态星图，支持群聊成员核对、无引用多轮联想、情绪变化回顾、Bot 自忆与本地语义检索。",
  "author": "memory-core",
  "enabledByDefault": true,
  "settings": {

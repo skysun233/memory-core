@@ -86,11 +86,17 @@ const Galaxy = (() => {
         const next = random(seed);
         const relative = (order + .28 + next() * .44) / group.nodes.length;
         const armIndex = groups.length === 1 ? armOrder[order % armOrder.length] : arm;
-        const progress = groups.length === 1 ? .10 + .87 * relative : bandStart + bandWidth * relative;
+        const progress = node.layer?.layers.includes('work') ? .042 + next()*.12 :
+          groups.length === 1 ? .10 + .87 * relative : bandStart + bandWidth * relative;
         const width = 12 + progress * 29;
         node.point = armPoint(armIndex, progress, spread(next) * width, spread(next) * (9 + 11 * progress));
         node.twinklePhase = next() * tau;
         node.twinkleRate = .9 + next() * 1.4;
+      }
+      for (const node of group.nodes) {
+        if (!node.parent || !node.layer.layers.includes('episode')) continue;
+        const p=node.parent.point, angle=node.twinklePhase, radius=17+node.twinkleRate*5;
+        node.point={x:p.x+radius*Math.cos(angle), y:p.y+radius*Math.sin(angle), z:p.z+6};
       }
     }
   }

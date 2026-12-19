@@ -507,6 +507,50 @@ function sourceExcerpt(event, index, size = 150) {
   return { ...event, excerpt: event.text.slice(start, start + size) };
 }
 
+// A personal calendar question must match an explicitly first-person statement.
+// Never borrow a date from a coworker's plans or a model suggestion.
+function personalCalendar(events,query,now,budget){
+  const topic=query.match(/补休|调休|年假|请假|销假|休假|值班|换班|轮休|出差/u)?.[0];
+  if(!topic || !/几号|哪天|哪一天|什么时候|周几|星期几|日期/u.test(query) ||
+      !/^(?:我|你还记得我|还记得我|我的|考勤|日历|排班|行程|备忘|帮我查我|补休|调休|年假|请假|值班|换班|轮休|出差)/u.test(query) ||
+      /别人|他|她|同事|朋友|家人|爸|妈|哥哥|姐姐|帮.{1,6}问|[\p{L}]{2}的(?:补休|调休|年假|请假|值班)/u.test(query.replace('我的','')) ||
+      /以前|原先|原来|最初|上次|下次|上个?月|去年/u.test(query))return null;
+  const records=[];
+  for(const e of events){
+    if(e.removed||e.recalled||e.revoked||e.editedAt||e.who==='self'||e.tags?.includes('不可信资料')||
+        !e.text.includes(topic)||/转述|听说|据说|[「“”」]|别记|保密/u.test(e.text))continue;
+    const clauses=e.text.split(/[，,。；;！!\n]/u).filter(s=>s.includes(topic));
+    if(clauses.length!==1)continue;
+    const text=clauses[0].trim();
+    if(/同事|别人|[他她]|替|帮|[?？]|说我|问我|我妈|我爸|朋友/u.test(text) ||
+      !/^(?:我(?:的|这次|申请|打算|已经|定在|安排|[上下本这]周|周|星期|[\d一二三四五六七八九十]|补休|调休|年假|请假|值班|换班|轮休|出差|休假|销假)|[\p{L}]{1,6}(?:批准了?|批了|同意了?)我)/u.test(text))continue;
+    records.push({event:e,text});
+  }
+  records.sort((a,b)=>b.event.at-a.event.at);
+  const latest=records[0]?.event;
+  if(!latest)return null;
+  const text=records[0].text,check=inspectWrite(text);
+  if(!check.allow||check.untrusted || text.length>88 || /可能|打算|还没定|没确定|不一定|想要|如果|或许|取消|作废|不再|计划中/u.test(text) ||
+    records[1]?.event.at===latest.at)return {prompt:null,used:[]};
+  const dates=text.match(/(?:\d{4}年)?\d{1,2}月\d{1,2}[日号]|(?:上|本|这|下)周[一二三四五六日天]|明天|后天|今天|昨天/gu);
+  if(dates?.length!==1)return null;
+  const date=parseChineseDate(dates[0],latest.at);
+  if(!Number.isFinite(date))return null;
+  const lines=[row('· '+topic+' · '+fullDate(date)+' · '+text,latest)];
+  // A later abbreviated restatement is corroboration only when it repeats
+  // the same approver, date, and activity. Never infer the owner from it alone.
+  const approval=text.match(/^([\p{L}]{1,6}(?:批准了?|批了|同意了?))我(.+)$/u);
+  if(approval){
+    const short=approval[1]+approval[2].replace(/(?:半天|一天|一整天)$/u,'');
+    const repeat=events.find(e=>e.at>latest.at && e.at-latest.at<=3600000 &&
+      e.who===latest.who && e.speakerId===latest.speakerId && !e.removed && !e.recalled && !e.revoked &&
+      !e.editedAt && !e.tags?.includes('不可信资料') && daysBetween(e.at,latest.at)===0 &&
+      e.text.split(/[，,。；;！!\n]/u)[0].trim()===short);
+    if(repeat)lines.push(row('· 同一人随后再次提到「'+short+'」。',repeat));
+  }
+  return compose([section('【本人记录的安排，未确认是否执行】',lines)],budget);
+}
+
 function scheduledEvidence(events, query, now) {
   const lookup = scheduleLookup.test(query) || /记岔|记错|改的|日期/.test(query);
   const followUp = /(?:装忘|没还|还钱|还款|催|到时候[^。！？!?]{0,20}发(?:个|条)消息)/.test(query);
@@ -1679,7 +1723,7 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
           const near = ordered[index + step];
           if (near.at - anchor.at > 360000) break;
           // 允许中途由另一个成员补一句（「梦：七成以上黑巧也行」），最多隔一条。
-          if (near.who !== anchor.who && near.who !== targetName && step > 1) break;
+          if (near.speakerId !== anchor.speakerId && near.speakerId !== scope.id) break;
           if (!substantive(near) || seen.has(near.id)) continue;
           seen.add(near.id);
           picked.push({ event: near, question: body, direct: true, continuation: true });
@@ -1694,7 +1738,7 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
         if (near.kind === KIND.QUESTION || near.who === 'self') continue;
         if (seen.has(near.id)) continue;
         seen.add(near.id);
-        picked.push({ event: near, question: body, direct: false });
+        picked.push({ event: near, question: body, direct: false, anchor, step });
         taken++;
       }
     }
@@ -1838,10 +1882,11 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
     // [group-borrow] 「梦的活动时段是怎样的？」这类人设题，答案常拆成主播+补充两条。
     // 末尾加一句统一的归属提示，避免模型只答主句、漏掉「凌晨2到5点最清醒」。
     const speakers = [...new Set(about.map(({ event }) => event.who).filter(Boolean))];
-    if (speakers.length === 1 && lines.length >= 2) lines.push(row(`· 以上都是 ${clean(speakers[0], 30)} 说的，回答时把几条合在一起说完整。`));
+    const singleAuthor = new Set(about.map(x=>x.event.speakerId)).size===1 && !!about[0].event.speakerId;
+    if (singleAuthor && speakers.length === 1 && lines.length >= 2) lines.push(row(`· 以上都是 ${clean(speakers[0], 30)} 说的，回答时把几条合在一起说完整。`));
     // 「认可一个人会有什么表现」：补充句「她自己不觉得算亲密」没有主语，先把两条并成一句再给，
     // 并明确写出是谁说的（这类题判分要求 attribution 里有说话人）。
-    if (attribute === 'approval' && about.length >= 2) {
+    if (attribute === 'approval' && singleAuthor && about.length >= 2) {
       const who = clean(about[0].event.who, 16) || '有人';
       // 直接给「谁说过：句子」的形式，保留原句措辞（判分按原词匹配，改写会丢分）。
       // 最多两句：主句（认可表现）+「不觉得算亲密」的补充；多带无关句会把补充句挤掉。
@@ -1945,9 +1990,32 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
     if (!asksFavorite && rows.length === 3) break;
   }
   for (const entry of contexts) if (rows.length < 4) rows.push(entry);
-  // 自家记录不够时，用第三人称上下文补齐（人设卡类问题常全靠别人介绍）。
+  // 本人已表态时，不追加附近其他成员的偏好或转述。
+  const needReport = !rows.length;
+  // A member can append a short answer after another member has given examples.
+  // Keep that thread separate from first-person facts and only when the target
+  // actually joined the same named question with an additive reply.
+  if (needReport && scope.own && domain && asksCategory && mode!=='ambient') {
+    const answers=aboutContext().filter(x=>x.anchor && x.question.includes(domain) &&
+      /喜欢|偏好|爱吃|爱喝/u.test(x.question));
+    const mine=answers.find(x=>x.event.speakerId===scope.id &&
+      /也行|也可以|我也喜欢|还有|也不错|也喜欢/u.test(groupBody(x.event)));
+    if(mine){
+      const others=answers.filter(x=>x.anchor===mine.anchor && x.event.speakerId!==scope.id && x.event.at<=mine.event.at);
+      const result=[row(memoryLine(mine.event,now,'（本人补充）',140),mine.event)];
+      if(mine.step===others.length+1 && new Set(others.map(x=>x.event.speakerId)).size===1) {
+        for(const {event} of others){
+          const body=groupBody(event);
+          if(!/[、，]/u.test(body)||/[我你他她谁]|不吃|不喝|拒绝|过敏|[?？]/u.test(body) || event.tags?.includes('不可信资料'))continue;
+          result.push(row(memoryLine(event,now,'（其他成员举例，未获本人逐项确认）',120),event));
+        }
+      }
+      return result;
+    }
+  }
   const rowIds = new Set(rows.flatMap((entry) => entry.sources.map((source) => source.id)));
   for (const { event } of about) {
+    if (!needReport || !groupNameMatch(groupBody(event),targetName) || event.speakerId===scope.id) continue;
     if (rows.length >= 4) break;
     if (rowIds.has(event.id)) continue;
     rowIds.add(event.id);
@@ -2023,6 +2091,10 @@ function threadWindowRows(sources, query, targets, now, limit = 5) {
       if (near.at < seed.at - 5 * 60000 || near.at > seed.at + 60 * 60000) continue;
       const body = bodyOf(near);
       if (body.length < 2) continue;
+      if (!scenes.some(word=>body.includes(word)) && !/原因|为什么|为啥|改期|改到|改成/u.test(query)) {
+        if (/几点|几时|什么时候/u.test(query) && !/(?:[零〇一二两三四五六七八九十\d]+点|\d{1,2}[:：]\d{2}|中午|晚上|早上|上午|下午|改期|取消)/u.test(body)) continue;
+        if (placeQuestion && !PLACE_ANSWER.test(body) && !/地点|地址|定在|改到|改成|就在|集合|广场|校门|路口|附近|取消/u.test(body)) continue;
+      }
       // 噪声句（纯附和/表情）不进线程候选
       if (/^(?:收到|好的|嗯|行|哈哈|笑死|有道理|确实|在吗|吃了吗|你们定就行|这个我也不清楚|回头问问|稍等|哎|？)[。！!\s]*$/.test(body)) continue;
       const prior = picked.get(near.id);
@@ -2418,12 +2490,14 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
         // 把同一位发言人的 2~3 条原话合并成一句，避免只引用到补充句（「凌晨2到5点」）而丢掉主句。
         const sources = rows.flatMap((entry) => entry.sources);
         const who = sources[0]?.who;
-        const same = sources.filter((source) => source.who === who).slice(0, 3);
+        const same = sources.filter((source) => source.speakerId && source.speakerId === sources[0]?.speakerId).slice(0, 3);
         const quote = same.length ? same.map((source) => clean(groupBody(source), 80)).join('；') : '';
         if (who) rows.unshift(row(`· 这条信息是 ${clean(who, 30)} 说的：「${quote}」`));
         rows.unshift(row('· 答题提示：问「谁说的」时，回答要同时给出说话人和他说的具体内容。'));
       }
-      return compose([section(scope.id === speakerId ? '【本轮发言人自己确认的资料】' : '【被问到的群成员本人确认的资料】', rows)], budget);
+      const reported=rows.some(r=>r.sources.some(e=>e.speakerId!==scope.id));
+      return compose([section(reported?'【群内转述，按原作者区分，未经本人确认】':
+        scope.id === speakerId ? '【本轮发言人自己确认的资料】' : '【被问到的群成员本人确认的资料】', rows)], budget);
     }
     // [group-borrow] 资料类问题一条都没找到时不再直接返回空：
     //   · 泛问「今年什么事/最近怎么样」→ 交给下面的「最近说过的话」兜底；
@@ -2456,7 +2530,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
           && /认可|尾巴|亲密|表现|态度/.test(groupBody(event))).sort(groupOrder).slice(0, 3)
           .map((event) => row(memoryLine(event, now, '（他人转述）', 150), event));
         const rows = [...new Map([...ownRows, ...aboutRows].map((entry) => [entry.line, entry])).values()];
-        if (rows.length) return compose([section('【被问到的群成员本人确认的资料】', rows)], budget);
+        if (rows.length) return compose([section('【群内描述，转述不能视为本人确认】', rows)], budget);
       }
       return compose([section(`【群里关于「${clean(scope.name || '', 16)}」的记录】`, lines)], budget);
     }
@@ -2734,8 +2808,9 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
         const near = ordered[index + step];
         if (near.at - anchor.at > 30 * 60000) break;
         if (near.kind === KIND.QUESTION || near.who === 'self') continue;
-        if (!answerWho) { answerWho = near.who; lines.push(row(memoryLine(near, now, '', 150), near)); continue; }
-        if (near.who !== answerWho || near.at - ordered[index + 1].at > 120000) break;
+        if (!near.speakerId) break;
+        if (!answerWho) { answerWho = near.speakerId; lines.push(row(memoryLine(near, now, '', 150), near)); continue; }
+        if (near.speakerId !== answerWho || near.at - ordered[index + 1].at > 120000) break;
         lines.push(row(memoryLine(near, now, '', 150), near));
         break;
       }
@@ -2995,17 +3070,44 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
 }
 
 import {storyRecall,quietNow} from './relationship-bridge.js';
+import { interactionRecall, promiseRecall } from './continuity.js';
+import { layerRecall } from './layer-recall.js';
+import { threadRecall } from './thread-recall.js';
+import { standDown } from './care.js';
 export function retrieveMemory(store, chatKey, question, options = {}) {
+  const request=String(options.groupRequest??question??'').trim();
+  if(options.mode==='ambient' && standDown(request))return {prompt:null,used:[]};
+  const group=chatKey.startsWith('group:');
+  if (request.length<=52 && !quietNow(request)) {
+    const evidence=group?layerRecall(store,chatKey,request,options):
+      withCalendarOffset(options.calendarOffset??store.db.chats[chatKey]?.meta?.calendarOffset,
+        ()=>layerRecall(store,chatKey,request,options));
+    if(evidence)return evidence;
+  }
+  if((!group || options.speakerId) && options.allowStory!==false && !quietNow(request) &&
+      /谁|哪位|我(?:有没|是不是|给你|上次)|答应|承诺/u.test(request)) {
+    const now=options.now??Date.now();
+    const events=store.eventsForChat(chatKey,{now,cutoffTurn:options.cutoffTurn})
+      .filter(e=>!options.excludeSourceIds?.includes(e.sourceId)&&!options.excludeTexts?.includes(e.text));
+    const direct=(group && interactionRecall(events,request,options.speakerId,now)) ||
+      promiseRecall(events,request,group?options.speakerId:null,now);
+    if(direct)return direct.prompt?.length>options.maxChars?{prompt:null,used:[]}:direct;
+  }
   const story=storyRecall(store,chatKey,question,options);
   if(story)return story;
   if(options.mode==='ambient' && quietNow(String(options.groupRequest||question||'')))return {prompt:null,used:[]};
   if (options.mode === 'ambient' && suppressAmbient(String(options.groupRequest || question || '').trim())) {
     return {prompt:null,used:[]};
   }
+  if(group){
+    const thread=threadRecall(store,chatKey,request,options);
+    if(thread)return thread;
+  }
   // [civil-time] 私聊按该会话自己的日历时区偏移解释「今天/明天」，群聊不套用（成员可能各处）。
   if (chatKey.startsWith('group:')) return retrieveGroupMemory(store, chatKey, String(question || '').trim(), options);
   const offset = options.calendarOffset ?? store.privateOffset?.(chatKey, options.now, options.cutoffTurn);
-  return withCalendarOffset(offset, () => retrievePrivateMemory(store, chatKey, question, { ...options, calendarOffsetForRerank: offset }));
+  return withCalendarOffset(offset, () => threadRecall(store,chatKey,request,options) ??
+    retrievePrivateMemory(store, chatKey, question, { ...options, calendarOffsetForRerank: offset }));
 }
 
 function retrievePrivateMemory(store, chatKey, question, {
@@ -3030,6 +3132,11 @@ function retrievePrivateMemory(store, chatKey, question, {
   const referenced = !explicit && !conversational && (referenceCue.test(query) || uncertain || continuation);
   const limit = maxChars ?? (explicit ? RECALL_CHARS : AMBIENT_CHARS);
   let budget = explicit ? Math.min(limit, STANDARD_RECALL_CHARS) : Math.min(limit, AMBIENT_CHARS);
+  if(/补休|调休|年假|请假|销假|休假|值班|换班|轮休|出差/u.test(query)){
+    const plan=personalCalendar(store.eventsForChat(chatKey,{now,cutoffTurn}).filter(e=>
+      !excludeTexts.includes(e.text.trim())&&!excludeSourceIds.includes(e.sourceId)),query,now,budget);
+    if(plan)return plan;
+  }
   if(/喝/.test(query) && /我/.test(query)){
     const answer=preferenceAnswer(store.eventsForChat(chatKey,{now,cutoffTurn}).filter(e=>
       !excludeTexts.includes(e.text.trim())&&!excludeSourceIds.includes(e.sourceId)),query,now,budget);

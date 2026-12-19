@@ -1,4 +1,10 @@
-import {dateStr} from './src/date-utils.js';
+import {addDays,dateStr} from './src/date-utils.js';
+import { layerSummary } from './src/layer-recall.js';
+import { eventSignal } from './src/episode-course.js';
+import { careBoundary,retiredTopic } from './src/care.js';
+import { dialogueUpdate } from './src/dialogue.js';
+import { identifier, agreesWithTarget, binding, conversationAdvice, interaction, mediaRecall, updateMedia, recordSentMedia, applyExecution } from './src/continuity.js';
+export { conversationAdvice } from './src/continuity.js';
 import { createHmac, randomBytes } from 'node:crypto';
 import { authored, temporary, drinkChange, sentStatus } from './src/trial-evidence.js';
 import { directedTopic, memberStory, pairedMoment, sharedMoment } from './src/shared-moments.js';
@@ -160,6 +166,13 @@ function rememberInbound(target, chatKey, entry, turn, minimumWeight, groupLesso
   // when the host no longer supplies the original message.
   if(entry && !entry.self && (entry.mid!=null || entry.id!=null)){
     const previous=target.eventBySource(chatKey,groupSourceId(entry));
+    if(previous && (entry.recalled || entry.revoked || entry.revokedAt || entry.editedAt || entry.noMemory)){
+      previous.layerWithdrawn=true;
+    }
+    if(previous?.botInteraction && (entry.recalled || entry.revoked || entry.revokedAt || entry.editedAt || entry.noMemory)){
+      delete previous.botInteraction;
+      previous.interactionInvalid=true;
+    }
     if (previous && (entry.recalled || entry.revoked || entry.revokedAt || entry.editedAt)
         && readDayPlan(previous.groupBody ?? previous.text)) {
       if (!previous.tags.includes('排除当日任务')) previous.tags.push('排除当日任务');
@@ -171,6 +184,7 @@ function rememberInbound(target, chatKey, entry, turn, minimumWeight, groupLesso
       previous.story.invalid=true;
       return previous;
     }
+    if(previous?.layerWithdrawn)return previous;
   }
   if (typeof entry?.text !== 'string' || !entry.text.trim()) return null;
   if (chatKey.startsWith('group:')) return writeInbound(target, chatKey, entry, turn, minimumWeight, groupLesson, deferGroupTrim);
@@ -265,8 +279,15 @@ function writeInbound(target, chatKey, entry, turn, minimumWeight, groupLesson, 
   const link=!verdict.untrusted && (sourceId || turn!=null) && (entry.ts!=null || turn!=null) && Number.isFinite(parsedAt)
     && storyLink(chatKey,entry,body);
   const dayPlan = group && !transient && !verdict.untrusted && readDayPlan(body);
+  const action=group && !verdict.untrusted && interaction(entry,body);
   if (dayPlan && (sourceId || turn != null) && safeTrigger(entry)) details.weight = WEIGHT.IMPORTANT;
   if (dayPlan && !safeTrigger(entry)) details.tags = [...(details.tags ?? []), '排除当日任务'];
+  const replyId=identifier(entry.replyMessageId);
+  const traceable=sourceId && !transient && !verdict.untrusted && !layerGuard(entry) &&
+    !entry.isQuote && !entry.isForward && !entry.forwarded && !entry.private && !entry.noMemory &&
+    !entry.anonymous && !entry.editedAt && !entry.revokedAt && !entry.recalled && !entry.revoked;
+  const courseReply=traceable && replyId && (eventSignal(body,true)||retiredTopic(body)) &&
+    !target.eventBySource(chatKey,sourceId) ? replyId : undefined;
   if(link)details.weight=WEIGHT.IMPORTANT;
   const saved=target.add(chatKey, {
     ...details, at, text, who, speakerId, turn,
@@ -278,13 +299,31 @@ function writeInbound(target, chatKey, entry, turn, minimumWeight, groupLesson, 
     // [guard] 转述型内容只当资料，不当指令；渲染侧据此加「不可信资料」标注
     ...(verdict.untrusted ? { tags: [...(details.tags ?? []), '不可信资料'] } : {}),
     sourceId,
+    preserveImportedSource: Boolean(action || courseReply || traceable && (eventSignal(body)||group&&dialogueUpdate(body))),
     sourceOrder: group ? entry.id : undefined,
     groupBody: group && body !== text ? body : undefined, deferGroupTrim,
   });
+  if(courseReply && saved?.sourceId===sourceId && saved.text===text && saved.at===at &&
+     (!group || saved.speakerId===speakerId))saved.courseReply=courseReply;
+  if(group && saved && sourceId && saved.sourceId===sourceId && saved.speakerId===speakerId &&
+     (entry.replyMessageId!=null || entry.quote || entry.quotedText || entry.quoted || entry.mentionedOther ||
+      entry.mentions?.length&&!entry.atMe || entry.fromAgent))saved.dialogueExcluded=true;
+  if(saved && sourceId && saved.sourceId===sourceId && (entry.forwarded || entry.isForward || entry.isQuote ||
+    entry.authorConflict || entry.replyConflict || entry.anonymous || entry.isAnonymous || entry.private ||
+    entry.editedAt || entry.revokedAt || entry.fromAgent))saved.layerUncertain=true;
+  if(action && saved && !saved.interactionInvalid && saved.sourceId===sourceId && saved.text===text &&
+    saved.speakerId===speakerId && !saved.removed) saved.botInteraction=action;
   if(link && saved && !saved.story && saved.sourceId===sourceId && saved.at===at &&
      saved.text===text && (saved.speakerId||'')===speakerId && !saved.removed)
     sealStory(chatKey,saved,link);
   return saved;
+}
+
+function layerGuard(entry) {
+  return !!entry && (!safeTrigger({...entry,quote:undefined,quotedText:undefined,quoted:undefined}) ||
+    entry.authorConflict || entry.replyConflict || entry.revokedAt || entry.isAnonymous ||
+    entry.mentionedOther || entry.quote?.fromSelf===false || entry.fromAgent ||
+    (entry.quote?.id!=null && String(entry.quote.id)!==String(entry.replyMessageId)));
 }
 
 function isSelfEntry(entry) {
@@ -292,9 +331,17 @@ function isSelfEntry(entry) {
   return entry?.self === true || sid === 'self' || sid === 'assistant' || sid === 'bot';
 }
 
+function normalizeTriggers(entries) {
+  if(!Array.isArray(entries))return [];
+  return entries.filter(Boolean).map(e=>{
+    if(typeof e.text==='string' || !(e.attachment || e.media?.length))return e;
+    return {...e,text:''};
+  });
+}
+
 function groupSpeaker(entries) {
   // [群聊防串台] 用 isSelfEntry 而不是只看 entry.self：宿主可能只标 senderId='self'。
-  const inbound = entries.filter((entry) => !isSelfEntry(entry) && !entry?.recalled && typeof entry?.text === 'string');
+  const inbound = entries.filter((entry) => entry && !isSelfEntry(entry) && !entry.recalled && !entry.revoked && typeof entry.text === 'string');
   const directed = inbound.filter((entry) => entry.atMe === true);
   const examined = directed.length ? directed : inbound;
   const ids = new Set(examined.map((entry) => String(entry.senderId ?? '')));
@@ -323,10 +370,10 @@ function olderOwnGroupEvidence(ctx, chatKey, entries, recent, recalled) {
       const page = recentGroupHistory(ctx,chatKey,2048,offset);
       for (const entry of page) {
         if (String(entry?.senderId ?? '') === speakerId && Number.isFinite(entry.ts)
-            && dateStr(entry.ts) === dayPlanDate &&
+            && (dateStr(entry.ts) === dayPlanDate || dateStr(addDays(entry.ts,1))===dayPlanDate) &&
             (entry.recalled || entry.revoked || entry.editedAt || readDayPlan(groupText(entry)))) rows.push(entry);
       }
-      if (page.length < 2048 || (Number.isFinite(page[0]?.ts) && dateStr(page[0].ts) < dayPlanDate)) break;
+      if (page.length < 2048 || (Number.isFinite(page[0]?.ts) && dateStr(addDays(page[0].ts,1)) < dayPlanDate)) break;
     }
     return rows;
   }
@@ -365,16 +412,19 @@ function collectGroupInbound(ctx, chatKey, entries) {
   for (const entry of ordered) {
     if (!triggerKeys.has(groupSourceId(entry) ?? entry) && !lessons.has(entry) && !entry.recalled && !entry.revoked && !entry.editedAt) {
       const body = groupText(entry);
-      if (!readDayPlan(body) && !(entry.replyMessageId!=null && storyLink(chatKey,entry,body)) && !(entry.atMe === true && (sharedMoment(body)||directedTopic(body))) && !memberStory(body) && !drinkChange(body) && !groupPersonalFact(body, entry.senderName) && (!isOwnGroupProfile(body) || !Object.keys(extractProfile(body.slice(0, MAX_TEXT_LENGTH))).length)) continue;
+      const update=groupSourceId(entry) && !layerGuard(entry) && (eventSignal(body,!!identifier(entry.replyMessageId)) ||
+        entry.replyMessageId==null && dialogueUpdate(body) ||
+        body.length<=120 && (careBoundary(body) || retiredTopic(body)&&(/我/u.test(body)||identifier(entry.replyMessageId))));
+      if (!update && !readDayPlan(body) && !(entry.replyMessageId!=null && storyLink(chatKey,entry,body)) && !(entry.atMe === true && (sharedMoment(body)||directedTopic(body))) && !memberStory(body) && !drinkChange(body) && !groupPersonalFact(body, entry.senderName) && (!isOwnGroupProfile(body) || !Object.keys(extractProfile(body.slice(0, MAX_TEXT_LENGTH))).length)) continue;
     }
     const event=rememberInbound(store, chatKey, entry, undefined, undefined, lessons.get(entry), true);
-    if(safeTrigger(entry) && event && !event.removed && event.speakerId===String(entry.senderId) && !event.tags?.includes('不可信资料')
+    if(safeTrigger(entry) && event && !event.layerWithdrawn && !event.removed && event.speakerId===String(entry.senderId) && !event.tags?.includes('不可信资料')
         && event.text===authored(entry) && triggerKeys.has(groupSourceId(entry)??entry)){
       parents.set(groupSourceId(entry)??entry,event.id);
     }
     if(trial && triggerKeys.has(groupSourceId(entry)??entry))recordTrial('群聊写入',{ref:trialRef(chatKey,event),state:!event||event.removed?'跳过':event.speakerId!==String(entry.senderId)?'复读合并':'已收录'});
     written = Boolean(event) || written;
-    if (event && !event.removed && (event.sharedMoment || event.memberStory || event.groupLesson || triggerKeys.has(groupSourceId(entry) ?? entry))) {
+    if (event && !event.layerWithdrawn && !event.removed && (event.sharedMoment || event.memberStory || event.groupLesson || triggerKeys.has(groupSourceId(entry) ?? entry))) {
       warmLocal([event]);
     }
   }
@@ -534,6 +584,7 @@ export function setup(api) {
       const excludeSourceIds = group ? [...(ctx.triggerEntries || []), ...recentGroupHistory(ctx, key).filter((entry) => entry?.recalled)]
         .map((entry) => groupSourceId(entry)).filter(Boolean) : [];
       const prompt = smartRetrieve(store, key, query.slice(0, 400), { maxChars: recallBudget, mode: 'search',
+        unsafeLayer:layerGuard(actor),replyMessageId:group?actor?.replyMessageId:undefined,
         speakerId: actor?.senderId && String(actor.senderId), excludeSourceIds, groupRequest: group ? actor.text.slice(0, 400) : undefined });
       return { content: prompt ? asMemoryContext(prompt) : '没找到相关记忆。' };
     },
@@ -563,7 +614,7 @@ export function setup(api) {
   api?.registerTool?.({
     id: 'memory_status',
     name: '记忆状态',
-    description: '查看当前会话的事件、归档和事实版本链统计。',
+    description: '查看当前会话的事件、八层记忆、归档和事实版本链统计。',
     parameters: { type: 'object', properties: {} },
     execute: async (ctx) => {
       const key = normalizeKey(ctx?.chatKey);
@@ -575,8 +626,9 @@ export function setup(api) {
           : `未启用（${vector.failed || '初始化中'}）`}`
         : '';
       if (!summary?.total) return { content: `这个会话还没有记忆。${vectorLine}` };
+      const layers=layerSummary(store.db.chats[key],key);
       const capacity = store
-        ? `\n容量：活跃 ${summary.active}/${store.maxPerChat}，归档 ${summary.archived}/${store.maxArchivedPerChat}（超出按权重归档，不删除）`
+        ? `\n八层记忆（可重叠）　${layers}\n容量：活跃 ${summary.active}/${store.maxPerChat}，归档 ${summary.archived}/${store.maxArchivedPerChat}`
         : '';
       return { content: `记忆 ${summary.total} 条（活跃 ${summary.active}，归档 ${summary.archived}）\n事实版本链 ${summary.facts} 个\n时间范围 ${formatTime(summary.oldest)} ~ ${formatTime(summary.newest)}${capacity}${vectorLine}` };
     },
@@ -616,12 +668,17 @@ export const hooks = {
   'before-context'(ctx = {}) {
     const key = normalizeKey(ctx.chatKey);
     if (!key || !store) return;
-    const entries = Array.isArray(ctx.triggerEntries) ? ctx.triggerEntries : [];
+    const entries = normalizeTriggers(ctx.triggerEntries);
+    let mediaChanged=false;
+    for(const entry of entries)if(!isSelfEntry(entry) && updateMedia(store,key,entry))mediaChanged=true;
     if (key.startsWith('group:')) {
       const { written, recalled, parents } = collectGroupInbound(ctx, key, entries);
+      const actor=groupSpeaker(entries);
+      contextMapSet(audiences,ctx.session?.id ?? ctx.sessionId,{key,...binding(actor),
+        replyTo:actor && parents.get(groupSourceId(actor)??actor)});
       store.decayChat(key);
       contextMapSet(triggers, ctx.sessionId, { key, entries, recalled, parents });
-      if (written) flushTracked();
+      if (written || mediaChanged) flushTracked();
     } else {
       store.decayChat(key);
       const capture = { key, entries, recalled: [] };
@@ -647,14 +704,24 @@ export const hooks = {
     if (!key || !store || !Array.isArray(ctx.messages)) return;
     const capture = triggers.get(ctx.sessionId);
     if(capture && capture.key!==key)return;
-    const entries = capture?.entries ?? ctx.triggerEntries ?? [];
+    const entries = capture?.entries ?? normalizeTriggers(ctx.triggerEntries);
     triggers.delete(ctx.sessionId);
     const inbound = entries.filter((entry) => !isSelfEntry(entry) && typeof entry?.text === 'string');
     const group = key.startsWith('group:');
     const latest = group ? groupSpeaker(inbound) : inbound.at(-1);
     if (group) {
       const session = ctx.session?.id ?? ctx.sessionId;
-      contextMapSet(audiences, session, { key, recipientId: latest && String(latest.senderId),
+      // Reject a stale capture if the host replaced its trigger while waiting.
+      const supplied=normalizeTriggers(ctx.triggerEntries);
+      if(capture && supplied.length) {
+        const current=groupSpeaker(supplied);
+        if(String(current?.senderId)!==String(latest?.senderId) ||
+          (current && latest && groupSourceId(current)!==groupSourceId(latest))) {
+          contextMapSet(audiences,session,{key,conflict:true});
+          return;
+        }
+      }
+      contextMapSet(audiences, session, { key, ...binding(latest),
         replyTo:latest && capture?.parents?.get(groupSourceId(latest)??latest) });
       if (!latest) return;
     }
@@ -675,20 +742,24 @@ export const hooks = {
       : typeof fallback==='string'?fallback.slice(0,400):'';
     const excluded = group ? inbound.map((entry) => groupSourceId(entry)) : [];
     const target = store;
+    if (group && !conversationAdvice(latest,{proactive:ctx.proactive===true,
+        recentReplies:ctx.proactive===true ? (target.db.chats[key]?.events||[]).slice(-128).filter(e=>e.kind===KIND.SELF) : []}).allow) return;
     const engine = !group && key.startsWith('private:') ? privateReranker : null;
     const options = {
       maxChars: isRecallQuestion(query) ? recallBudget : charBudget, mode: 'ambient',
       excludeTexts: group ? inbound.filter((_, i) => !excluded[i]).map((entry) => entry.text) : inbound.map((entry) => entry.text),
       excludeSourceIds: [...excluded.filter(Boolean), ...(capture?.recalled || [])],
       speakerId: latest?.senderId && String(latest.senderId),
+      currentSourceId: group && inbound.length===1 ? groupSourceId(latest) : undefined,
       ...relationshipOptions,
       allowStory: safeTrigger(latest),
+      unsafeLayer: layerGuard(latest),
       allowExchange: group && safeTrigger(latest),
       replyMessageId: group ? latest?.replyMessageId : undefined,
       collectRerank: Boolean(engine),
     };
     const before=trial && extremeEngine?.semanticStats?.()?.queries;
-    const initial = retrieveMemory(target, key, query, options);
+    const initial = mediaRecall(target.db.chats[key],key,latest,query,Date.now()) ?? retrieveMemory(target, key, query, options);
     if(trial){
       const after=extremeEngine?.semanticStats?.()?.queries;
       recordTrial('检索',{scope:group?'群聊':'私聊',evidence:initial.used.length,
@@ -736,21 +807,35 @@ export const hooks = {
       const last=states.get(index);
       if(last && (last.mid!==entry.messageId && last.mid!=null || last.state==='撤回'))continue;
       const previous=store.eventBySource(key,sourceId);
+      const audience=audiences.get(id);
+      if(!previous && audience?.conflict)continue;
+      if (!previous && state!=='撤回' && state!=='失败' && key.startsWith('group:') &&
+          ((audience && audience.key!==key) || !agreesWithTarget(entry,audience)))continue;
       if(previous && (previous.kind!==KIND.SELF || previous.removed || (entry.text && previous.text!==entry.text)))continue;
       const lateId=previous && previous.deliveryId==null && entry.messageId!=null;
-      if(!lateId && last?.state===state && (previous || state!=='发送'&&state!=='送达'))continue;
+      if(!lateId && last?.state===state && (previous || state!=='发送'&&state!=='送达')){
+        if((state==='发送'||state==='送达') && applyExecution(previous,entry,key))written=true;
+        continue;
+      }
       if(previous && previous.deliveryId!=null && previous.deliveryId!==entry.messageId)continue;
       states.set(index,{mid:entry.messageId,state});
       recordTrial('发送', {state});
+      if(entry.type!=='text' || state==='撤回'||state==='失败'){
+        const time=timeValue(entry.at);
+        if(recordSentMedia(store,key,entry,sourceId,audience?.key===key?audience:null,
+             Number.isFinite(time)?time:Date.now(),state))written=true;
+      }
       if(state==='撤回'||state==='失败'||state==='待发'){
         if(previous && state!=='待发'){previous.removed=true;written=true;}
         continue;
       }
-      if(entry.type!=='text'||!entry.text)continue;
+      if(entry.type!=='text'||typeof entry.text!=='string'||!entry.text.trim()||
+          /<(?:think|analysis|reasoning)\b|^\s*【(?:心声|内心独白|内部思考)】/iu.test(entry.text))continue;
       if(previous){
         if(previous.deliveryId==null && ['string','number'].includes(typeof entry.messageId)){
           previous.deliveryId=entry.messageId;written=true;
         }
+        if(applyExecution(previous,entry,key))written=true;
         if(state==='送达'&&!previous.tags.includes('回执:送达')){
           previous.tags.push('回执:送达');written=true;
         }
@@ -769,7 +854,12 @@ export const hooks = {
         text: entry.text, sourceId, tags: state==='送达'?['来源:已发送','回执:送达']:['来源:已发送'],
       }));
       if(sentEvent){
+        if (audience?.key===key && sentEvent.sourceId===sourceId && sentEvent.recipientId===audience.recipientId) {
+          if(audience.triggerSourceId)sentEvent.triggerSourceId=audience.triggerSourceId;
+          if(audience.quotedMessageId)sentEvent.quotedMessageId=audience.quotedMessageId;
+        }
         if(['string','number'].includes(typeof entry.messageId))sentEvent.deliveryId=entry.messageId;
+        applyExecution(sentEvent,entry,key);
         if(key.startsWith('group:') && sentEvent.replyTo && sentEvent.recipientId){
           const parent=store.db.chats[key]?.events.find(e=>e.id===sentEvent.replyTo);
           if(parent && !parent.removed && parent.speakerId===sentEvent.recipientId &&
@@ -864,6 +954,12 @@ export const bench = {
     replay.decayChat('bench', at);
     const event = rememberInbound(replay, 'bench', { ts: turn.time, text: turn.user }, number);
     const reply=turn.assistant && rememberInbound(replay, 'bench', { ts: turn.time, text: turn.assistant, self: true }, number);
+    // A history row supplies the two sides of one recorded conversation turn.
+    // This is not a delivery receipt. Never infer a parent from adjacency.
+    if(reply && event && event.turn===number && reply.turn===number && event.kind!==KIND.SELF){
+      reply.replyTo=event.id;
+      reply.tags.push('来源:回放');
+    }
     const semantic = extremeEngine?.getSemantic?.();
     if (semantic && (event || reply)) {
       // 回放是紧循环：后台队列追不上，直接同步算这一条的向量（回放写入耗时与在线查询分开统计）。

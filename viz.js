@@ -6,6 +6,31 @@ const ctx = canvas.getContext('2d');
 const search = byId('search');
 const chatFilter = byId('chat');
 const kindFilter = byId('filter');
+const personFilter = byId('person');
+const layers = globalThis.MemoryLayers;
+let lens = '';
+const hints = {
+  '':'同一颗星可属于多层 · 灰色为其他记录',
+  work:'近 30 分钟与今天的群内任务', recent:'过去 7 天的消息',
+  episode:'共同片段与有来源的对话', semantic:'事实与偏好 · 保留历史版本',
+  feeling:'当时表达的情绪', self:'带发送标记的 Bot 原话',
+  relation:'称呼、互动与回复对象', future:'约定与提醒 · 拖尾表示结果未知'
+};
+const buttons=new Map();
+function chooseLayer(key) {
+  lens=key;
+  applyFilters(true);
+}
+for (const [key,name] of [['','全部'],...Object.entries(layers.labels)]) {
+  const button=element('button','lens');
+  button.setAttribute('data-layer',key);
+  button.title=hints[key];
+  const count=element('small');
+  button.append(element('i','orb'),element('span','',name),count);
+  button.addEventListener('click',()=>chooseLayer(key));
+  buttons.set(key,{button,count});
+  byId('layers').append(button);
+}
 const results = byId('results');
 const source = byId('source');
 const notice = byId('notice');
@@ -86,20 +111,35 @@ function buildGraph(data, demo) {
 
   const nextGroups = entries.map(([key, chat], index) => {
     const group = { key, name: groupName(key, index, demo), nodes: [], versions: chat.facts };
-    for (const event of chat.events) {
-      if (!event || typeof event.text !== 'string' || !event.text.trim()) continue;
+    const view=layers.project(chat,{group:key.startsWith('group:'),viewer:true});
+    const people=new Map();
+    const byLayer=new Map();
+    for (const layer of view.rows) {
+      const event=layer.e;
+      if (!event || event.removed || event.revoked || event.recalled || event.revokedAt || typeof event.text !== 'string' || !event.text.trim()) continue;
       const who = typeof event.who === 'string' ? event.who : '';
       const weight = clamp(Math.trunc(Number(event.weight) || 0), 0, 3);
       const tone = event.archived ? 'archived' : weight === 3 ? 'scar' : weight === 2 ? 'high' : 'regular';
       const at = validTime(event.at) ? event.at : null;
       const tokens = strings(event.tokens);
       const tags = strings(event.tags);
+      const actor=layer.ok && (key.startsWith('private:')?'private':layer.actor);
+      if(actor && !people.has(actor))people.set(actor,{group,number:people.size+1});
+      const person=people.get(actor);
+      if(person && !layer.self && (!person.name || event.at>person.at)) {
+        person.name=who && !/^\d+$/.test(who)?who:'成员';
+        person.at=event.at;
+      }
       group.nodes.push({
+        layer,person,
         group, event, who, weight, tone, at, tokens, tags, edges: [],
-        searchable: [event.text, who, ...tokens, ...tags].join(' ').normalize('NFKC').toLowerCase(),
+        searchable: [event.text, who, ...tokens, ...tags,layer.status,...layer.layers.map(k=>layers.labels[k])].join(' ').normalize('NFKC').toLowerCase(),
         x: 0, y: 0,
       });
+      byLayer.set(layer,group.nodes.at(-1));
     }
+    for(const node of group.nodes)node.parent=byLayer.get(node.layer.parent);
+    group.people=[...people.values()];
     group.nodes.sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity));
     return group;
   }).filter((group) => group.nodes.length);
@@ -108,6 +148,12 @@ function buildGraph(data, demo) {
   for (const group of nextGroups) {
     const terms = new Map();
     for (const node of group.nodes) {
+      if(node.parent){
+        const edge={a:node.parent,b:node,reply:true,terms:['直接回复']};
+        node.edges.push(edge);
+        node.parent.edges.push(edge);
+        nextEdges.push(edge);
+      }
       for (const term of new Set(node.tokens)) {
         if (term.length < 2 || /^\d+$/.test(term)) continue;
         if (!terms.has(term)) terms.set(term, []);
@@ -159,12 +205,13 @@ function makeDemo() {
       '导入和检索已经可以联调，明天继续补测试。'
     ], 47],
   ];
-  const anchor = Date.UTC(2026, 10, 16, 10, 30);
+  const anchor = Date.now()-60000;
   const notes = ['留一条记录，方便之后找回来。', '先把这件事放进这周的清单。', '下次有空的时候再接着聊。'];
   const chats = Object.fromEntries(topics.map(([name, words, texts, count], group) => [name, {
     events: Array.from({ length: count }, (_, index) => ({
-      at: anchor - (index * 1.7 + group * .23) * 86400000,
-      who: ['林栀', '陆遥', '助手'][index % 3],
+      at: anchor - (index===0?group*120000:(index * 1.7 + group * .23) * 86400000),
+      id:'demo-'+index, speakerId:index%2?'east':'west',
+      who: index%2?'陆遥':'林栀',
       kind: ['fact', 'preference', 'self', 'agreement', 'statement'][index % 5],
       text: index < texts.length ? texts[index] : words[index % words.length] + ' · ' + notes[index % notes.length],
       tokens: [words[index % words.length], words[(index * 3 + 1) % words.length]],
@@ -175,6 +222,16 @@ function makeDemo() {
       dueAt: index % 13 === 3 ? anchor + 86400000 * (1 + index % 3) : 0,
     })),
   }]));
+  for(const [g,chat] of Object.values(chats).entries()){
+    for(let i=2;i<chat.events.length;i+=5){
+      const reply=chat.events[i],parent=chat.events[i-1];
+      Object.assign(reply,{at:parent.at+42000,replyTo:parent.id,recipientId:parent.speakerId,who:'助手',
+        tags:['来源:已发送'],verified:'sha256:'+'0'.repeat(64),speakerId:undefined});
+      if(i===2)reply.text=['我明天帮你整理老街的照片。','我也喜欢窗边那一排座位。','这次一起试试深紫色吧。','我明天给你发蛋糕的配方。','我会帮你整理测试清单。'][g];
+      if(i>2)parent.sharedMoment=true;
+      if(i%10===7)Object.assign(chat.events[i-2],{kind:'emotion',text:'我很开心，'+chat.events[i-2].text});
+    }
+  }
   return { version: 2, chats };
 }
 
@@ -225,7 +282,7 @@ function requestDraw() {
 
 function canAnimate() {
   return motionEnabled && !document.hidden && width > 0 && height > 0 && nodes.length > 0
-    && !drag && !selected && !chatFilter.value && !kindFilter.value && !search.value.trim();
+    && !drag && !selected && !lens && !personFilter.value && !chatFilter.value && !kindFilter.value && !search.value.trim();
 }
 
 function tick(time) {
@@ -276,7 +333,7 @@ function setMotion(enabled, remember = false) {
 function updateMotionNotice() {
   const notice = byId('motionNotice');
   const followingSystem = motionChoice == null && !motionEnabled && motionPreference.matches;
-  const inspecting = motionEnabled && (selected || chatFilter.value || kindFilter.value || search.value.trim());
+  const inspecting = motionEnabled && (selected || lens || personFilter.value || chatFilter.value || kindFilter.value || search.value.trim());
   const message = followingSystem ? '系统已关闭界面动画，点「播放」即可转动。'
     : inspecting ? '查看或筛选期间暂时停转。' : '';
   if (notice.textContent !== message) notice.textContent = message;
@@ -395,19 +452,19 @@ function draw() {
   Galaxy.drawBackground(ctx, camera, x, y, scale, muted);
 
   if (byId('lines').getAttribute('aria-pressed') === 'true') {
-    for (const accent of [false, true]) {
+    for (const style of ['term','reply','focus']) {
       ctx.beginPath();
-      for (const { a, b } of edges) {
+      for (const { a, b, reply } of edges) {
         if (!visible.has(a) || !visible.has(b)) continue;
-        if ((a === focus || b === focus) !== accent) continue;
+        if ((a===focus || b===focus?'focus':reply?'reply':'term')!==style) continue;
         const ax = x + a.x * scale, ay = y + a.y * scale;
         const bx = x + b.x * scale, by = y + b.y * scale;
         if (Math.max(ax, bx) < 0 || Math.min(ax, bx) > width || Math.max(ay, by) < 0 || Math.min(ay, by) > height) continue;
         ctx.moveTo(ax, ay);
         ctx.lineTo(bx, by);
       }
-      ctx.strokeStyle = accent ? '#ffd58ce0' : '#98a5e92d';
-      ctx.lineWidth = accent ? 1.25 : .58;
+      ctx.strokeStyle = style==='focus' ? '#ffd58ce0' : style==='reply'?'#70ffdab0':'#98a5e92d';
+      ctx.lineWidth = style==='focus'?1.4:style==='reply'?1:.58;
       ctx.stroke();
     }
   }
@@ -417,13 +474,26 @@ function draw() {
     const sx = x + node.x * scale, sy = y + node.y * scale;
     if (sx < -16 || sx > width + 16 || sy < -16 || sy > height + 16) continue;
     const matched = visible.has(node);
-    const color = colors[node.tone];
+    const color = layers.colors[lens || node.layer.primary] || '#858fad';
     const r = starSize(node, scale);
     const freshness = Number.isFinite(node.event.freshness) ? clamp(node.event.freshness, 0, 1) : .6;
     const nearSide = sideView ? clamp(1 + node.depth / 1600, .82, 1.14) : 1;
     const twinkle = .93 + Math.sin(motionTime * node.twinkleRate + node.twinklePhase) * .07;
     const alpha = (node.tone === 'archived' ? .78 : (.70 + .30 * freshness) * twinkle) * nearSide;
     ctx.globalAlpha = matched ? Math.min(1, alpha) : .13;
+    if(matched && node.layer.status?.includes('未知')){
+      const angle=Math.atan2(node.y,node.x)+.7;
+      const length=4*r+4*Math.sin(motionTime*1.7+node.twinklePhase);
+      ctx.beginPath();
+      ctx.moveTo(sx,sy);
+      ctx.lineTo(sx+Math.cos(angle)*length,sy+Math.sin(angle)*length);
+      ctx.strokeStyle=layers.colors.future+'ae';
+      ctx.lineWidth=1.5;ctx.stroke();
+    }
+    if(matched && node.layer.layers.includes('feeling')){
+      const halo=r*8;
+      ctx.drawImage(glowSprite(layers.colors.feeling),sx-halo,sy-halo,halo*2,halo*2);
+    }
     if (matched && node.tone !== 'archived') {
       const glow = r * (node.tone === 'scar' ? 5.2 : 4.0);
       ctx.drawImage(glowSprite(color), sx - glow, sy - glow, glow * 2, glow * 2);
@@ -463,7 +533,8 @@ function makeRecord(node, relatedTerm) {
   button.type = 'button';
   const body = element('span', 'record-body', node.event.text);
   const meta = element('span', 'record-meta');
-  const dot = element('span', 'dot ' + node.tone);
+  const dot = element('span', 'orb');
+  dot.setAttribute('data-layer',lens||node.layer.primary||'other');
   dot.setAttribute('aria-hidden', 'true');
   meta.append(dot, element('span', '', relatedTerm || [node.who || '未知发言人', node.group.name].join(' · ')));
   if (node.at != null) meta.append(element('time', '', shortDate.format(node.at)));
@@ -510,16 +581,27 @@ function renderMetrics() {
   byId('mapEmpty').hidden = Boolean(matches.length);
 }
 
+function updatePeople() {
+  const people=activeGroups().flatMap(g=>g.people);
+  personFilter.replaceChildren(new Option('全部成员',''),...people.map(p=>new Option(
+    (p.name||'成员')+' · '+p.group.name+' #'+p.number,p.key)));
+  personFilter.value='';
+}
 function applyFilters(refit = false) {
   const words = search.value.normalize('NFKC').trim().toLowerCase().split(/\s+/).filter(Boolean);
   const active = new Set(activeGroups());
+  const counts=new Map([...buttons.keys()].map(k=>[k,0]));
   for (const group of groups) group.visibleCount = 0;
   matches = nodes.filter((node) => {
+    if(personFilter.value && node.person?.key!==personFilter.value)return false;
     if (!active.has(node.group) || !words.every((word) => node.searchable.includes(word))) return false;
     if (kindFilter.value === 'active' && node.event.archived) return false;
     if (kindFilter.value === 'archived' && !node.event.archived) return false;
     if (kindFilter.value === 'important' && node.weight < 2) return false;
     if (kindFilter.value === 'due' && !(node.event.dueAt > 0 && validTime(node.event.dueAt))) return false;
+    counts.set('',counts.get('')+1);
+    for(const k of node.layer.layers)counts.set(k,counts.get(k)+1);
+    if(lens && !node.layer.layers.includes(lens))return false;
     node.group.visibleCount++;
     return true;
   });
@@ -527,7 +609,14 @@ function applyFilters(refit = false) {
   if (selected) closeRecord(false);
   hoverPoint = null;
   updateHovered();
-  byId('listTitle').textContent = words.length || chatFilter.value || kindFilter.value ? '筛选结果' : '最近记忆';
+  for(const [key,{button,count}] of buttons){
+    count.textContent=formatNumber(counts.get(key));
+    button.setAttribute('aria-pressed',String(lens===key));
+  }
+  byId('mapTitle').textContent=lens?layers.labels[lens]+'记忆':'银河视图';
+  byId('graphHint').textContent=hints[lens];
+  byId('listTitle').textContent = personFilter.value?'成员时间线':lens?layers.labels[lens]+'记忆':
+    words.length || chatFilter.value || kindFilter.value ? '筛选结果' : '最近记忆';
   byId('matchCount').textContent = formatNumber(matches.length) + ' 条';
   limit = pageSize;
   renderList();
@@ -575,13 +664,26 @@ function openRecord(node, trigger, locateStar) {
   const event = node.event;
   byId('detailMeta').textContent = [node.group.name, node.at == null ? '时间未知' : dateTime.format(node.at)].join(' · ');
   byId('detailTitle').textContent = node.who || '未知发言人';
+  byId('badges').replaceChildren(...node.layer.layers.map(k=>{
+    const badge=element('button','badge',layers.labels[k]);
+    badge.setAttribute('data-layer',k);
+    badge.addEventListener('click',()=>chooseLayer(k));
+    return badge;
+  }));
+  byId('timeline').hidden=!node.person;
+  if(node.person)byId('timeline').textContent='查看 '+(node.person.name||'成员')+' #'+node.person.number+' 的时间线 →';
   byId('detailText').textContent = event.text;
   const items = [
+    ['来源',healthSource.demo?'演示数据':node.layer.origin],
     ['类型', Object.hasOwn(kindNames, event.kind) ? kindNames[event.kind] : '其他'],
     ['权重', weightNames[node.weight]],
     ['鲜活度', Number.isFinite(event.freshness) ? Math.round(clamp(event.freshness, 0, 1) * 100) + '%' : '—'],
     ['状态', event.archived ? '已归档' : '活跃'],
   ];
+  if(node.layer.status)items.push(['约定状态',node.layer.status]);
+  if(node.layer.expired)items.push(['有效性','历史版本']);
+  if(node.parent)items.push(['回复对象',node.parent.who||'已关联成员']);
+  if(event.repeatCount>1)items.push(['合并复读',formatNumber(event.repeatCount)+' 次']);
   if (event.hits > 0) items.push(['回忆次数', formatNumber(event.hits)]);
   if (event.dueAt > 0 && validTime(event.dueAt)) items.push(['到期时间', dateTime.format(event.dueAt)]);
   if (event.version > 1) items.push(['事实版本', '第 ' + event.version + ' 版']);
@@ -593,7 +695,8 @@ function openRecord(node, trigger, locateStar) {
   }));
   const facts = node.group.versions;
   const versions = event.factId && facts && Object.hasOwn(facts, event.factId) && Array.isArray(facts[event.factId])
-    ? facts[event.factId].filter((version) => typeof version?.text === 'string').slice(-6).reverse()
+    ? facts[event.factId].filter((version) => typeof version?.text === 'string' && !version.removed &&
+        (!version.eventId || node.group.nodes.some(n=>n.event.id===version.eventId && n.person===node.person))).slice(-6).reverse()
     : [];
   byId('versions').replaceChildren(...versions.map((version) => {
     const item = element('li');
@@ -624,8 +727,27 @@ function closeRecord(restoreFocus = true) {
   requestDraw();
 }
 
+let healthSource;
+byId('health-open').addEventListener('click',()=>{
+  if (!healthSource || !globalThis.memoryHealth) return;
+  const {total,linked,media,counts}=globalThis.memoryHealth(healthSource.data);
+  byId('health-summary').textContent=(healthSource.demo?'演示数据':'已加载文件')+' · '+formatNumber(total)+' 条记录 · '+formatNumber(linked)+' 条完整回复关联 · '+formatNumber(media)+' 条媒体索引';
+  const labels={member:'群消息缺少成员',source:'来源或发送编号不全',recipient:'自忆缺少接收人',unlinked:'群内自忆未关联原消息',
+    broken:'原消息缺失或撤回',conflict:'回复双方信息不符',duplicate:'消息编号重复',outdated:'同一事实有多个有效版本',revoked:'撤回标记与有效记录冲突',scope:'引用指向其他会话'};
+  const list=byId('health-counts');
+  list.replaceChildren();
+  for(const [key,label] of Object.entries(labels)){
+    const title=document.createElement('dt'), value=document.createElement('dd');
+    title.textContent=label;
+    value.textContent=formatNumber(counts[key]);
+    if(counts[key])value.setAttribute('data-review','');
+    list.append(title,value);
+  }
+  byId('health').showModal();
+});
 function setData(data, demo) {
   const graph = buildGraph(data, demo);
+  healthSource={data,demo};
   groups = graph.groups;
   edges = graph.edges;
   nodes = groups.flatMap((group) => group.nodes).sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity));
@@ -635,6 +757,9 @@ function setData(data, demo) {
   const all = new Option('全部会话', '');
   chatFilter.replaceChildren(all, ...groups.map((group, index) => new Option(group.name + ' · ' + formatNumber(group.nodes.length), index)));
   chatFilter.value = '';
+  lens='';
+  groups.forEach((g,i)=>g.people.forEach(p=>{p.key=i+'-'+p.number}));
+  updatePeople();
   search.value = '';
   kindFilter.value = '';
   source.textContent = demo ? '演示数据' : '本地记忆';
@@ -738,7 +863,14 @@ byId('sideView').addEventListener('click', () => {
 byId('back').addEventListener('click', () => closeRecord());
 byId('locate').addEventListener('click', () => { if (selected) locate(selected); });
 search.addEventListener('input', () => applyFilters());
-chatFilter.addEventListener('change', () => applyFilters(true));
+chatFilter.addEventListener('change', () => {updatePeople();applyFilters(true)});
+personFilter.addEventListener('change',()=>applyFilters(true));
+byId('timeline').addEventListener('click',()=>{
+  if(!selected?.person)return;
+  personFilter.value=selected.person.key;
+  lens='';search.value='';kindFilter.value='';
+  applyFilters(true);
+});
 kindFilter.addEventListener('change', () => applyFilters());
 byId('exploreTitle').closest('aside').addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && selected && event.target !== search) closeRecord();

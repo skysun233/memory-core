@@ -70,9 +70,11 @@ export function preferenceAnswer(events,q,now,budget){
 }
 
 export function sentStatus(entry){
-  if(entry.recalled||entry.revoked||entry.status==='revoked')return '撤回';
-  if(entry.draft||entry.pending||['draft','pending','queued','sending'].includes(entry.status))return '待发';
-  if(entry.failed||entry.ok===false||entry.success===false||['failed','error'].includes(entry.status))return '失败';
+  const status=String(entry.status??'').toLowerCase();
+  if(entry.recalled||entry.revoked||['revoked','recalled','withdrawn'].includes(status))return '撤回';
+  if(entry.failed||entry.ok===false||entry.success===false||['failed','error','cancelled','canceled'].includes(status))return '失败';
+  if(entry.draft||entry.pending||entry.unknown||entry.internal||entry.thinking||entry.hidden||
+    (status && !['sent','success','ok','delivered','confirmed'].includes(status)))return '待发';
   const receipt=entry.receipt;
   if(['string','number'].includes(typeof entry.messageId) && receipt?.messageId!=null && String(entry.messageId).trim() && String(receipt?.messageId??'')===String(entry.messageId)
     && receipt.status==='delivered' && receipt.success!==false && (!receipt.to || receipt.to===entry.to))return '送达';
