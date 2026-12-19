@@ -1,0 +1,3 @@
+80012528dbac1f8e1934de5713343796c2fcbe89cf8906115beb7ab13c9b1ffc  memory-core-3.7.0-community.1-source.zip
+57b7b94b87e8e6ae272e27113d7ad9a5eaef5b3bf9f6e74bf107490d7f67d10e  memory-core-3.7.0-community.1-full.zip
+91a894bed1b5d6e4a7fde24bdf847ccb6abd47714bbb699188aa0e83e0ec77bb  memory-core-3.7.0-community.1-CHANGELOG.md
