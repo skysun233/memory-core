@@ -1,0 +1,3 @@
+3ffc99326a32ec9d83b4415d6d16276991117e4240497132644da3024295d871  memory-core-3.8.3-community.1-CHANGELOG.md
+8067e2f1a6222752f999a33a0aa8bb0d8a3f688454ae7639577c64f7c9ed5a60  memory-core-3.8.3-community.1-full.zip
+c68fb1725742c3aa87139dd4166cbc1cbb79cbca6bed366f465a014068253cce  memory-core-3.8.3-community.1-source.zip

@@ -1,0 +1,198 @@
+{
+  "id": "memory-core",
+  "name": "记忆核心（社区融合版）",
+  "version": "3.8.3-community.1",
+  "apiVersion": 1,
+  "category": "memory",
+  "description": "本地记忆和语义检索。按成员核对历史问答和图片来源，支持多人接话、偏好管理、经历回顾、作品回看、按序比图及投递前复查。",
+  "author": "memory-core",
+  "enabledByDefault": true,
+  "settings": {
+    "maxPerChat": 10000,
+    "maxArchivedPerChat": 40000,
+    "halfLifeDays": 30,
+    "dailyQuota": 5000,
+    "maxInjectChars": 600,
+    "maxRecallChars": 1600,
+    "groupMemoriesPerMember": 64,
+    "groupDurableLimit": 20000,
+    "chatTimezone": "Asia/Shanghai",
+    "privateUtcOffset": "local",
+    "memoryDiagnostics": false,
+    "episodeRecall": true,
+    "dailyLinks": true,
+    "semanticMode": "local",
+    "embeddingBackend": "auto",
+    "embeddingGpu": "vulkan",
+    "extreme": {
+      "semantic": {
+        "enabled": true,
+        "mode": "local",
+        "batchSize": 16,
+        "maxLength": 512
+      },
+      "embedding": {
+        "enabled": true,
+        "mode": "local",
+        "backend": "auto",
+        "gpu": "vulkan",
+        "gpuLayers": 99
+      },
+      "llm": {
+        "prefer": "host",
+        "dailyTokenBudget": 120000,
+        "maxTokensPerCall": 2048,
+        "temperature": 0.2,
+        "timeoutMs": 120000
+      }
+    },
+    "affinityEnabled": true,
+    "botMoodEnabled": true,
+    "llmRerankEnabled": false,
+    "groupReplyReview": true,
+    "groupImageContext": true,
+    "importLegacyMemory": false,
+    "memberPreferences": true
+  },
+  "configSchema": {
+    "maxPerChat": {
+      "type": "number",
+      "label": "每个会话活跃记忆上限",
+      "min": 100,
+      "max": 20000,
+      "step": 100,
+      "description": "超出活跃上限的记录按权重转入归档。归档容量另计。"
+    },
+    "maxArchivedPerChat": {
+      "type": "number",
+      "label": "每个会话归档上限",
+      "min": 0,
+      "max": 60000,
+      "step": 1000,
+      "description": "默认 40000。归档记忆仍可被检索到；再超出才按权重淘汰。"
+    },
+    "dailyQuota": {
+      "type": "number",
+      "label": "每日普通记忆条数",
+      "min": 0,
+      "max": 20000,
+      "step": 100,
+      "description": "默认 5000。只限制普通权重消息，重要/疤级记忆不受限。"
+    },
+    "halfLifeDays": {
+      "type": "number",
+      "label": "记忆半衰期（天）",
+      "min": 1,
+      "max": 3650,
+      "step": 1,
+      "description": "默认 30 天。遗忘曲线：越久远的普通记忆鲜活度越低。"
+    },
+    "groupMemoriesPerMember": {
+      "type": "number",
+      "label": "群成员长期记忆条数",
+      "min": 0,
+      "max": 64,
+      "step": 1,
+      "description": "默认 64。每位群成员在群归档里保留的个人事实/偏好条数。"
+    },
+    "groupDurableLimit": {
+      "type": "number",
+      "label": "群长期记忆总条数",
+      "min": 0,
+      "max": 30000,
+      "step": 500,
+      "description": "默认 20000。群聊归档淘汰时，这些成员记忆不会被清掉。"
+    },
+    "semanticMode": {
+      "type": "enum",
+      "label": "语义检索模式",
+      "values": [
+        "local",
+        "gateway",
+        "off"
+      ],
+      "description": "local=插件内本地模型（默认，零费用）；gateway=评测网关；off=关闭。"
+    },
+    "embeddingBackend": {
+      "type": "enum",
+      "label": "向量后端",
+      "values": [
+        "auto",
+        "vulkan",
+        "wasm"
+      ],
+      "description": "auto=优先 Vulkan 显卡、失败回退 WASM（默认）；vulkan=只用 Vulkan；wasm=只用旧的 WASM 小模型。"
+    },
+    "embeddingGpu": {
+      "type": "enum",
+      "label": "显卡后端",
+      "values": [
+        "vulkan",
+        "cpu"
+      ],
+      "description": "vulkan=自动使用本机 N卡/A卡/i卡（默认）；cpu=强制纯 CPU 推理。"
+    },
+    "affinityEnabled": {
+      "type": "boolean",
+      "label": "好感度查询（实验）",
+      "description": "只在本人明确询问时按近90天共同经历和感谢估算熟悉度，不影响权限或检索排名。"
+    },
+    "botMoodEnabled": {
+      "type": "boolean",
+      "label": "Bot 短时情绪（实验）",
+      "description": "仅在问候或询问心情时参考本会话中对本人已发出的明确心情表达，最多保留三小时的影响。"
+    },
+    "llmRerankEnabled": {
+      "type": "boolean",
+      "label": "疑难私聊使用模型精排",
+      "description": "默认关闭。开启后会将问题和最多十条私聊候选摘要发送给配置的模型服务。群聊不走此路径。"
+    },
+    "groupImageContext": {
+      "type": "boolean",
+      "label": "群聊图片上下文",
+      "description": "在同一群中关联图片消息与确认送达的回答，不保存图片文件。旧图读取需要宿主支持。"
+    },
+    "groupReplyReview": {
+      "type": "boolean",
+      "label": "群聊问答回看",
+      "description": "根据原会话和已确认的回复关系查找前情。需要宿主提供会话标识与回执。"
+    },
+    "importLegacyMemory": {
+      "type": "boolean",
+      "label": "导入旧版情感记忆",
+      "description": "仅当没有当前记忆库时，允许读取本机旧版数据。默认关闭。"
+    },
+    "memberPreferences": {
+      "type": "boolean",
+      "label": "群内偏好与短期场景",
+      "description": "仅根据有可靠来源的本人原话生成接话提示。关闭后不再学习和注入这些提示，已有的停止引用规则继续生效。"
+    }
+  },
+  "hooks": [
+    "before-context",
+    "before-llm-messages",
+    "after-tool"
+  ],
+  "tools": [
+    {
+      "id": "memory_search",
+      "description": "搜索以前聊过的记忆"
+    },
+    {
+      "id": "memory_note",
+      "description": "把事实记入长期记忆"
+    },
+    {
+      "id": "memory_status",
+      "description": "查看记忆统计"
+    },
+    {
+      "id": "memory_forget",
+      "description": "预览并确认后停止引用本人在当前会话的匹配记录和相连回复。保留原文。"
+    },
+    {
+      "id": "memory_profile",
+      "description": "仅在本人明确要求时，查看本会话已核对的群偏好或偏好依据。"
+    }
+  ]
+}

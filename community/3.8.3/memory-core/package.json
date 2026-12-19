@@ -1,0 +1,7 @@
+{
+  "name": "memory-core",
+  "version": "3.8.3-community.1",
+  "type": "module",
+  "private": true,
+  "main": "index.js"
+}
