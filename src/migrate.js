@@ -1,8 +1,4 @@
 import { legacyIdentity } from './legacy-identity.js';
-// migrate.js —— 旧数据迁移：emotion-memory.json → memory-core 格式
-//
-// 全量导入 1222 条旧记忆，保留原始时间戳和内容。
-// 键归一化在这里做（写入时统一），不再靠读取时补丁。
 
 import fs from 'node:fs';
 import { MemoryStore, KIND, WEIGHT, normalizeKey } from './store.js';
@@ -28,13 +24,11 @@ export function migrateFromEmotionFeedback(sourceFile, targetFile, { log = conso
       const text = String(item.text || '').trim();
       if (!text) { totalSkipped++; continue; }
 
-      // 确定权重
       let weight = WEIGHT.NORMAL;
       if (item.weight >= 0.8 || item.tier === 'permanent') weight = WEIGHT.SCAR;
       else if (item.weight >= 0.45 || item.tier === 'long') weight = WEIGHT.IMPORTANT;
       else if (item.weight < 0.2) weight = WEIGHT.TRIVIAL;
 
-      // 确定类型
       let kind = KIND.STATEMENT;
       if (item.who === 'self') kind = KIND.SELF;
       else if (item.kind === 'agreement' || item.dueAt) kind = KIND.AGREEMENT;
@@ -58,7 +52,6 @@ export function migrateFromEmotionFeedback(sourceFile, targetFile, { log = conso
 
   store.flush();
 
-  // 统计
   log(`[migrate] 迁移完成：${totalMigrated} 条写入，${totalSkipped} 条跳过`);
   if (Object.keys(keyMapping).length) {
     log(`[migrate] 键归一化映射：`);
@@ -67,7 +60,6 @@ export function migrateFromEmotionFeedback(sourceFile, targetFile, { log = conso
     }
   }
 
-  // 新存储统计
   for (const chat of store.listChats()) {
     const s = store.stats(chat.key);
     log(`  ${chat.key}：${s.total} 条（活跃 ${s.active}，归档 ${s.archived}，版本链 ${s.facts}）`);

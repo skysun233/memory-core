@@ -23,7 +23,7 @@ export async function selectPrivateEvidence(llm, query, candidates, timeoutMs = 
     const quote = typeof item?.quote === 'string' ? item.quote.trim() : '';
     if (!candidate || seen.has(candidate.id) || quote.length < 8 || !candidate.text.includes(quote)) return null;
     seen.add(candidate.id);
-    // A verbatim substring can omit a negation, a condition or the speaker. Keep the surrounding evidence.
+
     picked.push({ event: candidate.event, excerpt: candidate.text });
   }
   return picked;

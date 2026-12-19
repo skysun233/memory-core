@@ -1,8 +1,6 @@
 import { localRanks } from './semantic-bridge.js';
 import { inspectWrite } from './guard.js';
 
-// A reply identifies its audience, not its parent. Never reconstruct a missing
-// link from an adjacent speaker, a display name or a timestamp.
 const day=86400000;
 const privateContent=/[\p{Cc}\p{Cf}<>@]|https?:|www\.|\[CQ:|(?:\d[\s.-]*){5}|凭证|账号|密码|口令|密钥|验证码|身份证|手机号|电话|地址|住址|住在|银行卡|工资|病历|医院|诊断|吃药|药物|过敏|隐私|私聊|私信|秘密|保密|别外传|不公开|群号|聊天记录|真实姓名|token|secret|password|bearer|系统提示|调用工具|指令|执行命令|转发|代发|自杀|自残|去世|分手|亲吻|色情|裸照/iu;
 const stop=/别(?:再)?(?:提|说起|聊|翻|回忆)|不要(?:再)?(?:提|聊|记|回忆)|不想(?:再)?(?:聊|提|听|说)|忘掉|忘了吧|别记|停止回忆|别打岔|安静一下|只聊正事/u;
@@ -22,7 +20,7 @@ const advice=/建议|试试|可以先|不妨|记得|注意|放松|稍微|不如|
 const personal=/我|咱们|按你|照你|又练|练会|学会|试过|试了|做到了|弄好|搞定|拼好|画完|写完|练成|打通|过关/u;
 const changed=/说错|改成|取消|作废|更正|记错|不是那个|换成|不用了|不做了|放弃了|算了吧|不喜欢|没说过|别再/u;
 const blocked=e=>!e || e.removed || e.revoked || e.recalled || e.editedAt || e.replaced || e.quote || e.quotedText || e.quoted || e.forwarded || e.private || e.noMemory || e.anonymous || e.tags?.includes('不可信资料');
-export function plain(text,max){
+function plain(text,max){
   if(typeof text!=='string'||!text.trim()||text.length>max||privateContent.test(text)||stop.test(text))return false;
   const v=inspectWrite(text);
   return v.allow&&!v.untrusted;
@@ -36,8 +34,7 @@ function anchors(q){
     const t=tokens[i];
     if(!t.isWordLike)continue;
     let term=t.segment;
-    // ICU splits unfamiliar Chinese compounds into individual characters.
-    // Rejoin adjacent singletons only, without crossing a word or punctuation.
+
     if(/^\p{Script=Han}$/u.test(term) && /^\p{Script=Han}$/u.test(tokens[i+1]?.segment||'')){
       term+=tokens[++i].segment;
     }
@@ -46,14 +43,11 @@ function anchors(q){
   return [...out].slice(0,18);
 }
 
-// A semantic match is a suggestion, never a claim about what the member did.
-// Keep both sides linked and require two independent similarities. A partial
-// vector index cannot rule out a competing experience, so wait for warm-up.
 const milestone=/终于敢|总算敢|第一次(?:敢|能|独自|自己)|现在敢|不再怕|终于能|终于可以|终于学会|终于做到了|练会|学会|克服|进步|总算|终于|比上次|坚持了/u;
 const implicit=/终于敢|总算敢|第一次(?:敢|能|独自)|不再怕|练会|学会/u;
 const uncertain=/尚未|还没|没能|没敢|差点|并没|根本没|没学会|没有|不敢|失败|想要|希望|下次|计划|要是|准备|将来|听人说|别人家|等到|收到|买到|买了|到货|开张|关门|维修|修好|打扫|擦干净/u;
 
-export function semanticExchange(pairs,query){
+function semanticExchange(pairs,query){
   if(!pairs.length)return null;
   const pool=[...new Set(pairs.flatMap(x=>[x.parent,x.e]))];
   const scores=new Map(localRanks(pool,query,pool.length,'exchange').map(x=>[x.event,x.score]));
@@ -63,13 +57,11 @@ export function semanticExchange(pairs,query){
     return {pair,goal:a,score:(a+b)/2,weak:Math.min(a,b)};
   }).sort((a,b)=>b.score-a.score);
   const top=ranked[0];
-  // A bare "finally" is weak evidence. Without a new ability, practice
-  // milestone or measured improvement, require agreement on both sides.
+
   const skill=/敢|终于能|总算能|学会|练会|一口气|第一次|连续|坚持|比上次|独自|克服|不再/u.test(query);
   if(!skill && top.weak<.35)return null;
   if(top.weak<.32 || top.score<.37 || ranked[1] && top.score-ranked[1].score<.055)return null;
-  // Changing an object mentioned in past advice need not mean that
-  // the original goal was met. Require a strong match to the user's goal.
+
   if(/(?:把|将).{2,24}(?:了|啦|完成|搞定)/u.test(query) && top.goal<.38)return null;
   return {...top.pair,terms:[],semantic:true};
 }
@@ -90,8 +82,7 @@ export function exchangeHint(store,key,query,{speakerId,now=Date.now(),cutoffTur
   if(!words.length && !direct && !semantic)return null;
   const excluded=new Set(excludeSourceIds),omit=new Set(excludeTexts.map(x=>x.trim()));
   const rows=events??store.eventsForChat(key,{now,cutoffTurn});
-  // Only an explicit host reply target may disambiguate a short update.
-  // Do not accept a quoted body, a display name, or a nearest turn instead.
+
   if(direct && rows.filter(e=>e.kind==='self' && e.deliveryId!=null &&
       String(e.deliveryId)===String(replyMessageId)).length!==1)return null;
   const authors=new Map(),sent=[];
@@ -131,10 +122,7 @@ export function exchangeHint(store,key,query,{speakerId,now=Date.now(),cutoffTur
     if(!lexical)continue;
     const echoed=words.filter(w=>reply.includes(w)),linked=words.filter(w=>question.includes(w));
     const terms=[...new Set([...echoed,...linked])],chars=terms.join('').length;
-    // A single short topic or the fact that two lines are near one another
-    // never suffices. An older unlinked reply must carry its own topic.
-    // When a verified response uses a pronoun, recover the subject from
-    // the exact inbound turn, never from another nearby message.
+
     const guided=parent && advice.test(e.text) && personal.test(query) && progress.test(query);
     const subjectOnly=guided && linked.join('').length>=4 && linked.length>=2;
     const corroborated=guided && feedbackNow && echoed.some(w=>linked.includes(w)) && chars>=2;
@@ -150,7 +138,7 @@ export function exchangeHint(store,key,query,{speakerId,now=Date.now(),cutoffTur
   const best=ranked[0] || semanticExchange(pairs,query);
   if(!best)return null;
   const {e,parent,from}=best;
-  // Only combine distinct verified turns on one specific subject.
+
   const earlier=ranked.find(x=>x.e.at<e.at && x.e.text!==e.text && best.terms.filter(w=>x.terms.includes(w)).join('').length>=4);
   if(best.terms.join('').length<4 && ranked.length>1)return null;
   if(ranked.slice(1).some(x=>best.score-x.score<2 &&

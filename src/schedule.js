@@ -60,8 +60,7 @@ const formatter = new Intl.DateTimeFormat('en-u-ca-chinese', {
 });
 const chineseDates = new Map();
 const legacySchedules = new WeakMap();
-// Hong Kong Observatory's published new-year dates (Table 1). ICU can round a midnight new moon to the next day.
-// https://www.hko.gov.hk/en/Observatorys-Blog/109092/
+
 const lunarNewYears = [
   [1, 29], [2, 17], [2, 6], [1, 26], [2, 13],
   [2, 3], [1, 23], [2, 11], [1, 31], [2, 19],
@@ -123,7 +122,7 @@ function resolveDate(raw, at, repeats) {
   if (/^(?:春节|大年初[一二三]|初[二三])/.test(raw)) {
     const suffix = raw.match(new RegExp(`(前|后)第?(${number})天$`));
     const offset = suffix ? numeral(suffix[2]) * (suffix[1] === '前' ? -1 : 1) : 0;
-    // 大年初二/初三 = 正月初一 + 1/2 天
+
     const dayOffset = { 一: 0, 二: 1, 三: 2 }[raw.match(/初([一二三])$/)?.[1]] ?? 0;
     return nextLunar(1, 1, false, at, offset + dayOffset);
   }
@@ -198,7 +197,6 @@ export function clockMention(text) {
     end: match.index + match[0].length };
 }
 
-/** Extract bounded, dated commitments from the parts of a message that actually mention them. */
 export function extractSchedules(text, at, { assistant = false } = {}) {
   if (!text || !Number.isFinite(at)) return [];
   const currentDay = civilDate(at).setHours(0, 0, 0, 0);
@@ -209,8 +207,7 @@ export function extractSchedules(text, at, { assistant = false } = {}) {
   if (!(assistant ? assistantPromise : /生日|纪念日|岁|约|定|提醒|计划|打算|到期|截止|要|得|去|会|跑|交|解禁|答复|送|复诊|体检|面试|还|请|开业|开门|营业|取|考|答辩|来|快递|包裹|驿站|借给|药|忌口|这(?:段)?期间|攒|存|记个总数|报账|报给/.test(text))) return [];
   for (const [sentenceIndex, sentence] of sentences.entries()) {
     if (/[？?]\s*$/.test(sentence) || /(?:要不要|能不能|什么时候|哪天|哪一?日|几号|吗)[。\s]*$/.test(sentence)) continue;
-    // [recur v2] 周期性个人约定（GPT 2.1.20 gate 思想：cancelled/uncertain/ownerSkip/每月N号；
-    // 按需投影日期——只在查询问「下一次/何时/怎么盯」时才算日期，其余只给原话）
+
     if (!assistant && !/[？?]/.test(sentence)) {
       const cancelled = /取消|暂停|作废|不再|不(?:用|打算)再|不(?:存|攒|报账|对账)了|不用(?:再)?(?:报|记|存)/.test(sentence);
       const uncertain = /如果|假如|要是|打算试试|也许|可能|考虑|想不想|要不要|没定|还没|没(?:有)?每|并非|不是每|听说|转述/.test(sentence);
@@ -254,7 +251,7 @@ export function extractSchedules(text, at, { assistant = false } = {}) {
         result.push(recur);
       }
     }
-    // [intake-window] 从今天起吃十五天中药调肠胃，这期间你别跟我聊辣的——带结束日的忌口/约束窗口
+
     if (!assistant && !/[？?]/.test(sentence)) {
       const dose = sentence.match(/(?:吃|服)(?:了|上)?([零〇一二两三四五六七八九十百]{1,3}|\d+)天[^。！？!?\n]{0,24}这(?:段)?期间/);
       const taboo = sentence.match(/这(?:段)?期间[^。！？!?\n]{0,10}别(?:跟我聊|跟我提|提|聊|吃|碰|沾)([^，。！！!?\n]+)/);
@@ -291,15 +288,15 @@ export function extractSchedules(text, at, { assistant = false } = {}) {
         const isRecheck = /复查|复诊/.test([clause, previous].join(' ')) && recheck.test(earlier.concat(clause).join('，'));
         const isReopening = reopening.test(clause);
         const isPickup = !assistant && pickup.test(clause);
-        // [due-borrow] 快递到驿站/柜：用户自己会去取，属于到点提醒
+
         const parcelDay = !assistant && /(?:快递|包裹|件)/.test(clause) && /(?:到|放)(?:了)?(?:驿站|快递柜|门卫|物业|代收点)/.test(clause);
-        // [due-borrow] 「说这周六还她瑜伽砖」——归还借来的东西
+
         const returnBorrowed = !assistant && /(?:说|说好|约好)[^。！？!?]{0,12}(?:还|归还)(?:她|他|给)/.test(clause)
           || (!assistant && /借[我了][^。！？!?]{0,20}(?:说|说好)[^。！？!?]{0,10}还/.test(clause));
-        // [due-borrow] 「明天我妈又该来送汤了」——固定来访
+
         const recurringVisit = !assistant && /(?:明天|后天|下周|周[一二三四五六日天])[^。！？!?]{0,12}(?:来|过来)(?:送|看|帮)/.test(clause)
           || (!assistant && /(?:每周|每周一趟|雷打不动)[^。！？!?]{0,10}(?:来|送)/.test(clause) && /明天|后天|周[一二三四五六日天]/.test(clause));
-        // [due-borrow] 「大年初二把那本绘本借给桐桐」
+
         const giftDelivery = !assistant && /借给(?:\S{1,10})/.test(clause);
 
         const isExam = !assistant && examPlan.test(clause) && !/改|不考|考完|原本/.test(clause);
@@ -312,20 +309,20 @@ export function extractSchedules(text, at, { assistant = false } = {}) {
         const loanReturn = !assistant && /拿回来|归还|还给我|还书/.test(after)
           ? returnDetails(sentences, sentenceIndex, earlier, clause) : null;
         const isMeal = mealPlan.test(after) && (/(?:下班|直接|说好|说定)/.test(next) || arranged.test(before));
-        // [due-borrow] 「周一到周五每天一罐」：一次约定覆盖一周，从下周一开始
+
         const weekRangeMatch = clause.match(/(?:周|星期|礼拜)([一二三四五六日天])(?:到|至|-)(?:周|星期|礼拜)[一二三四五六日天]/);
         const weekRange = !assistant && Boolean(weekRangeMatch) && /答应|说好|请|承诺|约定/.test(sentence)
           && clause.indexOf(weekRangeMatch[0]) === clause.indexOf((clause.match(/(?:周|星期|礼拜)[一二三四五六日天]/) || [''])[0]);
-        // 范围里只取第一天生成提醒（后面的日子由「一周」覆盖，不逐日生成）
+
         if (weekRange && weekRangeMatch) {
           const firstToken = `${weekRangeMatch[0].slice(0, weekRangeMatch[0].indexOf(weekRangeMatch[1]) + 1)}`;
-          // 将 clause 里的日期 token 限定为范围的第一天
+
           const firstDate = clause.match(new RegExp(`(?:周|星期|礼拜)${weekRangeMatch[1]}`));
           if (firstDate && firstDate[0] !== token) continue;
         }
         const hasFollowThrough = /^(?:\s*(?:周|星期|礼拜)[一二三四五六日天])?\s*请[\p{Script=Han}]{1,8}$/u.test(after)
           && /下班(?:后)?(?:就|直接)去/.test(next);
-        // A date by itself can introduce the immediately following clause.
+
         let description = !action.test(clause) && !anniversary.test(clause) && after.trim().length <= 2
           && action.test(next) && !blocked.test(next) && !next.match(datePattern)
           ? clause + '，' + next : clause;

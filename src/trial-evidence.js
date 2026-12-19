@@ -9,7 +9,7 @@ export function authored(entry) {
     const rest=text.slice(quote.trim().length);
     if(!rest || /^[\s：:]/u.test(rest)) text=rest.replace(/^[\s：:]+/u,'');
   }
-  // Only retain the author's own lines. Never reassign quoted “我”.
+
   return text.split(/\r?\n/u).filter(line=>!/^\s*(?:>|》|引用[：:]|\[引用[^\]]*\]|【引用[^】]*】|回复.{1,24}[：:]\s*[「“"])/u.test(line)).join('\n').trim();
 }
 
@@ -70,18 +70,15 @@ export function preferenceAnswer(events,q,now,budget){
 }
 
 export function sentStatus(entry){
-  const status=String(entry.status??'').toLowerCase();
-  if(entry.recalled||entry.revoked||['revoked','recalled','withdrawn'].includes(status))return '撤回';
-  if(entry.failed||entry.ok===false||entry.success===false||['failed','error','cancelled','canceled'].includes(status))return '失败';
-  if(entry.draft||entry.pending||entry.unknown||entry.internal||entry.thinking||entry.hidden||
-    (status && !['sent','success','ok','delivered','confirmed'].includes(status)))return '待发';
+  if(entry.recalled||entry.revoked||entry.revokedAt||entry.withdrawn||entry.retracted||entry.status==='revoked')return '撤回';
+  if(entry.draft||entry.pending||['draft','pending','queued','sending'].includes(entry.status))return '待发';
+  if(entry.failed||entry.ok===false||entry.success===false||['failed','error'].includes(entry.status))return '失败';
   const receipt=entry.receipt;
   if(['string','number'].includes(typeof entry.messageId) && receipt?.messageId!=null && String(entry.messageId).trim() && String(receipt?.messageId??'')===String(entry.messageId)
     && receipt.status==='delivered' && receipt.success!==false && (!receipt.to || receipt.to===entry.to))return '送达';
   return '发送';
 }
 
-// Only explicit first-person declarations count. No status inference across owners.
 export function actionEvidence(events,q,owner){
   const payer=/^(?:上次|之前|那次|这次)?([\p{L}\d]{2,12}?)(?:的)?(?:钱|费用|款|费)?(?:是)?谁(?:先)?(?:垫付|垫|付款|付钱|付)(?:的|了)?[？?。]*$/u.exec(q);
   const progress=/^(.{1,15}?)(?:的)?(?:准备|打算|说要|有没|有没有|已经)?(画|做|写|编|修|剪)(?:完|好|完了|好了)?(?:了)?(.{2,14}?)(?:了)?(?:吗|没|没有)[？?。]*$/u.exec(q);

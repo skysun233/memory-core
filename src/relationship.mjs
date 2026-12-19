@@ -1,6 +1,3 @@
-// Adapted from 记忆核心 V4.4 作者对照包, relationship.mjs. Include selected source IDs for retrieval.
-// One verified human/assistant pair in one conversation. No inferred traits,
-// affinity score, sentiment persistence, or transfer between rooms.
 import {createHash} from 'node:crypto';
 const day=86400000;
 const id=x=>typeof x==='string'&&/^[\p{L}\p{N}_.:-]{1,100}$/u.test(x);
@@ -16,17 +13,20 @@ const denied=r=>r.revoked||r.recalled||r.revokedAt||r.editedAt||r.removed||r.rep
 export function signal(text){
  if(typeof text!=='string'||!text.trim()||text.length>180||redacted.test(text))return 'excluded';
  if(indirect.test(text))return 'indirect';
- // A boundary is about behaviour, never converted into a personality judgement.
+
  if(/(?:别再|不要再|以后别|以后不要|不许|请不要|别叫我|不要叫我|别这样|请停止)/u.test(text))return 'boundary';
  if(play.test(text)||tentative.test(text))return 'uncertain';
  if(moment.test(text))return 'moment';
  return 'neutral';
 }
 const milestones=[
- ['初识',/^(?:今天|那天)?(?:我们|咱们)(?:是)?(?:第一次见面|第一次聊天|初次见面|第一次认识)(?:了)?$/u],
- ['共同经历',/^(?:我们|咱们)(?:今天|昨天|终于)?一起(?:完成了|做完了|整理了|画完了|写完了)([\p{L}\p{N} _.-]{2,36})$/u],
+ ['初识',/^(?:今天|那天)?(?:我们俩?|咱俩|咱们俩?)(?:是)?(?:第一次见面|第一次聊天|初次见面|第一次认识)(?:了)?$/u],
+ ['共同经历',/^(?:我们俩?|咱俩|咱们俩?)(?:今天|昨天|终于)?一起(?:完成了|做完了|整理了|画完了|写完了)([\p{L}\p{N} _.-]{2,36})$/u],
+ ['共同经历',/^(?:我们俩?|咱俩|咱们俩?|我和你|你和我)(?:一起|一块)(?:折|做|画|搭|拼|写|编|拍|烤|种)(?:了|的)(?:一[艘个只架张本幅条])?([\p{L}\p{N} _.-]{2,22}?(?:取名|起名|名|名字)叫[\p{L}\p{N}_.-]{2,16})$/u],
+ ['共同经历',/^(?:上回|上次|那次)([\p{L}\p{N} _.-]{2,28})[，,]\s*(?:咱俩|咱们|我们俩?)(?:磨了好久|忙了好久|一起折腾了好久)(?:才|终于)(?:弄完|做好|做完|整理完)(?:啦|了)?$/u],
+ ['感谢',/^多亏(?:有)?你[，,]\s*([\p{L}\p{N} _.-]{2,24}?)(?:总算|终于)(?:整理完|搞定|做好|完成|做完|修好|画完)(?:啦|了)$/u],
  ['感谢',/^(?:谢谢你|多谢你|感谢你)(?:帮我|陪我)([\p{L}\p{N} _.-]{2,36})$/u],
- ['约定',/^(?:我们|咱们)(?:说好|约好)(?:了)?(?:下次|明天|下周)?一起([\p{L}\p{N} _.-]{2,36})$/u]
+ ['约定',/^(?:我们俩?|咱俩|咱们俩?)(?:说好|约好)(?:了)?(?:下次|明天|下周)?一起([\p{L}\p{N} _.-]{2,36})$/u]
 ];
 export function milestone(text){
  if(signal(text)!=='neutral')return;
@@ -64,8 +64,7 @@ export function relationship(options){
    if(verify(scope,r)!==true){stats.unverified++;continue;}
    const item=milestone(r.text);
    if(!item){stats.incidental++;continue;}
-   // A group address must be an explicit, verified reply to this bot's own
-   // message addressed to the same person. A mention or nickname cannot bind it.
+
    if(r.replyTo!=null||scope.kind==='group'){
     const parent=visible.get(r.replyTo);
     if(!parent||parent.role!=='assistant'||parent.author!==scope.agent||parent.recipient!==scope.speaker||
@@ -88,13 +87,17 @@ export function relationship(options){
   if(authorize(scope,'read')!==true)throw Error();
   return {compact,stats,now};
  }
- function inspect({historical=false,limit=6,affinity=false}={}){
+ function inspect({historical=false,limit=6,affinity=false,selection}={}){
   try{
    if(!Number.isSafeInteger(limit)||limit<1||limit>30||typeof historical!=='boolean')throw Error();
    const {compact,stats,now}=scan();
-   const items=compact.filter(p=>historical||p.pinned||p.type!=='感谢'||now-p.at<=90*day);
+   let items=compact.filter(p=>historical||p.pinned||p.type!=='感谢'||now-p.at<=90*day);
    if(!historical)items.sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.at-a.at);
-   // Count distinct local dates, never message volume or promises.
+   if(selection==='最早'||selection==='初识'){
+    items=items.filter(p=>selection==='初识'?p.type==='初识':p.type==='共同经历'||p.type==='感谢').sort((a,b)=>a.at-b.at)
+   }
+   if(selection==='难忘')items.sort((a,b)=>Number(b.pinned)-Number(a.pinned)||Number(b.type==='共同经历')-Number(a.type==='共同经历')||b.at-a.at)
+
    const days=new Set();
    const selected=affinity ? compact.filter(p=>{
      const date=Math.floor((p.at+28800000)/day);

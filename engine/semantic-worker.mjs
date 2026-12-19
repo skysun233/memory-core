@@ -1,22 +1,8 @@
-// engine/semantic-worker.mjs —— 语义检索的推理线程（2.1.18Extreme · Vulkan 版）
-//
-// 主线程通过 SharedArrayBuffer + Atomics.wait 同步等待结果：
-//   control[0]: 0=等待 1=成功 2=失败
-//   payload:    float32 向量区（capacity × dims）
-//
-// 三种后端：
-//   llama —— node-llama-cpp（llama.cpp），优先 Vulkan GPU：
-//            Windows/Linux 走 Vulkan（NVIDIA/AMD/Intel 通吃），macOS 走 Metal；
-//            显卡初始化失败自动退 CPU（同一个构建内含 CPU 后端）。
-//   wasm  —— onnxruntime-web + bge-small-zh-v1.5 q8（旧方案，作为兜底）
-//   gateway —— 评测网关 /embeddings（比赛合规路径）
-//
-// 这里只做推理，不碰记忆库；模型路径/后端类型都在 workerData 里传进来。
-
 import { parentPort, workerData } from 'node:worker_threads';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {knownEncoder, encoderLog, checkEncoder} from './bge-check.mjs';
 
 const { root, backend, runtimeEntry, modelPath, modelDir, dims: dimsHint, capacity, gpu, gpuLayers, queryPrefix = '', gateway } = workerData;
 const DEFAULT_DIMS = Number(dimsHint) || 512;
@@ -38,10 +24,10 @@ function normalize(vector, dims) {
   return out;
 }
 
-// ── llama.cpp（Vulkan / Metal / CPU）─────────────────────────
-
 async function initLlama() {
-  const { getLlama } = await import(pathToFileURL(runtimeEntry).href);
+  const { getLlama, Llama } = await import(pathToFileURL(runtimeEntry).href);
+  const bge = /^bge-large-zh-v1\.5-q8_0\.gguf$/i.test(path.basename(modelPath));
+  const pinned = bge && typeof Llama?.defaultConsoleLogger==='function' && await knownEncoder(modelPath,runtimeEntry);
   const attempts = [];
   const gpuPref = String(gpu || 'vulkan').toLowerCase();
   if (gpuPref === 'cpu') attempts.push(false);
@@ -52,9 +38,9 @@ async function initLlama() {
   let lastError = null;
   for (const gpu of attempts) {
     let llama = null;
+    const notices = pinned ? encoderLog(modelPath,Llama.defaultConsoleLogger) : null;
     try {
-      llama = await getLlama({ gpu, build: 'never' });
-      const bge = /^bge-large-zh-v1\.5-q8_0\.gguf$/i.test(path.basename(modelPath));
+      llama = await getLlama({ gpu, build: 'never', ...(notices?{logger:notices.logger}:{}) });
       const model = await llama.loadModel({
         ...(bge ? {metadataOverrides:{tokenizer:{ggml:{bos_token_id:101,eos_token_id:102}}}} : {}),
         modelPath,
@@ -63,22 +49,13 @@ async function initLlama() {
       const context = await model.createEmbeddingContext({ contextSize: 512 });
       const dims = Number(model.embeddingVectorSize) || DEFAULT_DIMS;
       const devices = await llama.getGpuDeviceNames().catch(() => []);
-      // BERT uses CLS and SEP. The bundled GGUF's generic BOS was PAD (0).
-      // Check the runtime's actual framing rather than relying on metadata alone.
-      if (bge) {
-        const vocab=model.fileInfo.metadata.tokenizer.ggml.tokens;
-        if (model.vocabularyType!=='wpm' || vocab[101]!=='[CLS]' || vocab[102]!=='[SEP]'
-            || model.tokens.bos!==101 || model.tokens.sep!==102
-            || context.calculateInputLength([101,2769,102])!==3
-            || model.tokenize('我喜欢吃苹果。',false).join(',')!=='2769,1599,3614,1391,5741,3362,511') {
-          throw new Error('BGE 词表或 CLS/SEP 校验失败');
-        }
-      }
+
+      const checks=bge?checkEncoder(model,context,dims):null;
       const embedOne = async (text) => {
         const body=String(text ?? '').normalize('NFC');
         const ids=model.tokenize(body,false,'trimLeadingSpace');
         const sum=new Float32Array(dims);
-        // getEmbeddingFor rejects length >= 512, inclusive of special tokens.
+
         for(let i=0;i<ids.length;i+=509) {
           const input=ids.slice(i,i+509);
           if (bge) {input.unshift(101);input.push(102);}
@@ -88,14 +65,15 @@ async function initLlama() {
         }
         return normalize(sum,dims);
       };
-      // Initialize GPU kernels before announcing readiness. The first request
-      // must have the same latency budget as subsequent interactive queries.
+
       const probe=await embedOne('我喜欢吃苹果。');
       if (probe.length!==dims || !(Math.abs(Math.hypot(...probe)-1)<.001)) {
         throw new Error('本地向量推理自检失败');
       }
+      const tokenizer=checks?{count:checks.count,cls:101,sep:102,framing:true,unitVector:true,
+        ...(notices?.finish(checks.expected)??{verified:false})}:null;
       return {
-        kind: 'llama',
+        kind: 'llama', tokenizer, han:checks?.han,
         dims,
         gpu: llama.gpu,
         devices,
@@ -105,20 +83,19 @@ async function initLlama() {
           return out;
         },
         async dispose() {
-          try { await context.dispose(); } catch { /* ignore */ }
-          try { await model.dispose(); } catch { /* ignore */ }
-          try { await llama.dispose(); } catch { /* ignore */ }
+          try { await context.dispose(); } catch { }
+          try { await model.dispose(); } catch { }
+          try { await llama.dispose(); } catch { }
         },
       };
     } catch (error) {
+      notices?.finish(false);
       lastError = error;
-      try { await llama?.dispose?.(); } catch { /* ignore */ }
+      try { await llama?.dispose?.(); } catch { }
     }
   }
   throw lastError || new Error('llama.cpp 初始化失败');
 }
-
-// ── onnxruntime-web（WASM 兜底）─────────────────────────────
 
 async function loadWasmRuntime() {
   const candidates = [
@@ -206,11 +183,9 @@ async function initWasm() {
       }
       return out;
     },
-    async dispose() { try { await session.release?.(); } catch { /* ignore */ } },
+    async dispose() { try { await session.release?.(); } catch { } },
   };
 }
-
-// ── gateway（评测网关 /embeddings）──────────────────────────
 
 async function initGateway() {
   const cfg = gateway || {};
@@ -229,7 +204,7 @@ async function initGateway() {
     return (Array.isArray(body?.data) ? body.data.sort((a, b) => a.index - b.index) : [])
       .map((row) => Float32Array.from(row.embedding || []));
   };
-  // 启动时探测一次维数（1 条短文本，成本可忽略）
+
   const probe = (await request(['维度探测'])).map((vector) => normalize(vector, vector.length))[0];
   const dims = probe?.length || Number(dimsHint) || 1024;
   return {
@@ -242,11 +217,9 @@ async function initGateway() {
       const vectors = await request(texts.map((text) => String(text ?? '').slice(0, 4000)));
       return vectors.map((vector) => normalize(vector, dims));
     },
-    async dispose() { /* nothing to release */ },
+    async dispose() { },
   };
 }
-
-// ── 生命周期 ────────────────────────────────────────────────
 
 let engine = null;
 let dims = DEFAULT_DIMS;
@@ -285,7 +258,7 @@ parentPort.on('message', async (message) => {
     return;
   }
   if (message.type === 'warm') {
-    // 后台批量：把向量算完回传主线程（不阻塞主线程）
+
     const { texts, ids } = message;
     try {
       const vectors = await engine.embed(texts.slice(0, capacity));
@@ -304,5 +277,7 @@ init().then(() => parentPort.postMessage({
   dims,
   gpu: engine?.gpu ?? null,
   devices: engine?.devices ?? [],
+  tokenizer: engine?.tokenizer ?? null,
+  han: engine?.han ?? '',
   queryPrefix,
 })).catch((error) => parentPort.postMessage({ type: 'error', error: String(error?.message || error) }));

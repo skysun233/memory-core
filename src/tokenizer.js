@@ -1,21 +1,9 @@
-// tokenizer.js —— 中文分词（词表优先 + bigram 回退）
-//
-// 借鉴 dsh-fish-memory 的思路：用一份通用中文词表做最大匹配分词，
-// 解决 bigram 的核心问题——"车"不会撞进"车站"、"我"不会拆成无意义碎片。
-// 词表不在时自动回退到 bigram（兼容旧数据）。
-//
-// 设计原则：
-//   1. 确定性：同输入必同输出（比赛要求可复现）
-//   2. 轻量：不装 jieba 等第三方依赖，纯 JS 实现
-//   3. 混合策略：词表命中优先，未命中部分用 bigram 补
-
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
-// ── 词表加载 ────────────────────────────────────────────────
 let DICT = null;
 const DICT_FILE = path.join(ROOT, '..', 'data', 'dict.txt');
 
@@ -32,11 +20,10 @@ function loadDict() {
       const freq = parts.length > 1 ? Number(parts[1]) || 1 : 1;
       if (word.length >= 1) DICT.set(word, freq);
     }
-  } catch { /* 词表不存在，用 bigram 回退 */ }
+  } catch { }
   return DICT;
 }
 
-// ── 停用词 ──────────────────────────────────────────────────
 const STOPWORDS = new Set([
   '的', '了', '是', '在', '我', '你', '他', '她', '它', '们', '这', '那', '有', '和', '就',
   '不', '也', '都', '把', '被', '让', '给', '对', '向', '从', '到', '为', '以', '及', '或',
@@ -48,8 +35,6 @@ const STOPWORDS = new Set([
 function isUseful(token) {
   return token.length >= 1 && !STOPWORDS.has(token);
 }
-
-// ── 分词核心 ────────────────────────────────────────────────
 
 export function segment(text) {
   const dict = loadDict();
@@ -79,7 +64,7 @@ export function segment(text) {
         tokens.push(matched);
         i += matched.length;
       } else {
-        // 词表没命中：看下一个位置是否有词表词，有就只取 1 字（避免偷走下一个词的字）
+
         let nextHasWord = false;
         if (i + 1 < s.length && /[一-鿿]/.test(s[i + 1])) {
           for (let len = Math.min(MAX_LEN, s.length - i - 1); len >= 1; len--) {
@@ -87,10 +72,10 @@ export function segment(text) {
           }
         }
         if (nextHasWord) {
-          tokens.push(s[i]);  // 只取 1 字，给下一个词让路
+          tokens.push(s[i]);
           i += 1;
         } else if (i + 1 < s.length && /[一-鿿]/.test(s[i + 1])) {
-          tokens.push(s.slice(i, i + 2));  // bigram
+          tokens.push(s.slice(i, i + 2));
           i += 2;
         } else {
           tokens.push(s[i]);
@@ -128,7 +113,6 @@ export function similarity(tokensA, tokensB) {
   return inter / Math.sqrt(a.size * b.size);
 }
 
-// ── 同义词/别名扩展 ─────────────────────────────────────────
 const SYNONYMS = {
   '鱼': ['大肥鱼', '草鱼', '小鱼', '金鱼', '鲸鱼'],
   '猫': ['咪咪', '小白', '猫咪', '小猫'],
@@ -148,16 +132,14 @@ const SYNONYMS = {
   '工作经历': ['职业经历', '毕业', '学徒', '跳槽', '转行', '转聘', '改行', '客服', '文员'],
   '薪酬': ['工资', '薪资', '待遇'],
   '评书': ['说书', '收音机'],
-  // [tuned] 高频聊天主题的双向映射（通用词，不收录任何具体人名/昵称/考题专名）
+
   '约定': ['约好', '答应', '承诺', '说好', '说定了'],
   '借': ['借给', '借走', '借去', '垫付', '欠', '还钱', '还款'],
   '改口': ['改名', '改叫', '现在叫', '改称呼', '改成'],
   '提醒': ['备忘', '记着', '别忘了'],
   '复诊': ['复查', '体检', '就诊', '看医生'],
   '搬家': ['搬走', '搬来', '搬进', '搬过去'],
-  // [pref-syn] 口语里「喜欢/爱吃/爱喝/偏好/口味」是同一件事的不同说法。
-  // 用户问「我喜欢什么口味」，历史里写的是「我特别爱吃辣」——不打通就永远检索不到。
-  // 只收通用饮食/喜好词，不含任何具体人名或考题专名。
+
   '喜欢': ['爱吃', '爱喝', '偏好', '口味', '中意', '爱看', '爱玩'],
   '不喜欢': ['不吃', '不喝', '讨厌', '受不了', '忌口', '过敏'],
   '体重': ['多重', '称重', '上秤', '胖了', '瘦了', '斤'],
@@ -208,8 +190,6 @@ export function fuzzyMatch(queryToken, candidateTokens, maxDist = 1) {
   return bestDist <= maxDist ? best : null;
 }
 
-/** 长消息按分句切 tokens：用于「关键事实埋在无关上下文里」的补充召回（如体重数字被稀释）。
- *  只对足够长的消息启用；每句至少 6 字，避免碎片句刷分。 */
 export function sentenceTokens(text, { minChars = 8, maxSentences = 14, maxTokens = 40 } = {}) {
   const body = String(text || '');
   if (body.length < 60) return [];
@@ -217,8 +197,7 @@ export function sentenceTokens(text, { minChars = 8, maxSentences = 14, maxToken
     .map((part) => part.trim())
     .filter(Boolean);
   if (raw.length < 2) return [];
-  // 过短的分句（如「九斤二，」被逗号切开只剩 3 字）不能丢——关键事实常在这里。
-  // 并入前一句，既不丢信息也不额外增加分句数。
+
   const parts = [];
   for (const part of raw) {
     if (parts.length && part.length < minChars) parts[parts.length - 1] += '，' + part;
@@ -256,7 +235,7 @@ export function bm25(queryTokens, docs, { k1 = 1.5, b = 0.75 } = {}) {
       score += idf * (f * (k1 + 1)) / (f + k1 * (1 - b + b * dl / avgdl));
     }
     score *= (doc.weight ?? 1);
-    // [sentence-index] 关键事实埋在长消息里时整条 tf 被稀释；取最佳分句分作补充（只加不减）。
+
     if (Array.isArray(doc.sentences) && doc.sentences.length) {
       let best = 0;
       for (const st of doc.sentences) {
@@ -318,7 +297,7 @@ export function ensureDict() {
     '怎么样', '为什么', '什么时候', '什么地方', '多少', '几个', '怎样', '如何',
     '东西', '事情', '问题', '办法', '方法', '结果', '原因', '意思', '感觉',
     '其实', '好像', '似乎',
-    // 复合词/专有名词（bigram 会切错的）
+
     '动物园', '大熊猫', '车站', '机场', '地铁', '公交', '超市', '商场', '医院', '银行',
     '公园', '图书馆', '博物馆', '电影院', '餐厅', '饭店', '酒店', '宾馆',
     '火车', '飞机', '汽车', '自行车', '出租车', '高铁',
@@ -337,6 +316,6 @@ export function ensureDict() {
     for (const [w, f] of freqWords) lines.push(`${w} ${f}`);
     fs.writeFileSync(DICT_FILE, lines.join('\n'), 'utf8');
     DICT = freqWords;
-  } catch { /* 只读环境 */ }
+  } catch { }
   return freqWords.size;
 }

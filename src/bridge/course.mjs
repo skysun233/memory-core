@@ -1,6 +1,31 @@
+/* Adapted from skysun233/memory-core @ 74977ab6. Local group projection only.
+MIT License
+
+Copyright (c) 2026 skysun233
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
 // A bounded, read-only reconstruction of a single member's account.
 // No inferred outcome, sentiment or relationship is persisted.
-import {identifier} from './continuity.js';
+export const identifier = value => (typeof value==='string' || Number.isSafeInteger(value))
+  && /^[\p{L}\p{N}_:./+-]{1,160}$/u.test(String(value)) ? String(value) : '';
+
 
 const day=86400000;
 const normalize=s=>s.normalize('NFKC').toLowerCase().replace(/\s+/gu,'');
@@ -99,7 +124,7 @@ function collect(rows,answers,topic,options){
     if(r.self || !r.ok || r.e.repeatSpeakers?.length ||
       /转发|别提|不许|不要再|开玩笑|我替|听人说|群里说|朋友说|不是我|只是举例/u.test(r.text))continue;
     if(options.natural && (r.e.archived || options.now-r.e.at>120*day || options.now-r.e.at<1800000))continue;
-    const named=normalize(r.text).includes(topic);
+    const named=!!r.e.linkedCorrection||normalize(r.text).includes(topic);
     if(!named && !r.e.courseReply || !options.safe(r))continue;
     // Mixed private narratives can be quoted only as background. They cannot
     // become a parent, prove a result, or trigger an unsolicited callback.
@@ -129,7 +154,7 @@ function collect(rows,answers,topic,options){
     const {status,progress}=speculative.test(text)?{}:
       !named && /^(?:我)?过了[。！!啦呀]*$/u.test(text)?{status:'done'}:state(text,named?topic:undefined);
     const anxious=worry.test(text)&&!relief.test(text)&&/我|心里|好紧张|有点紧张|很紧张|特别紧张/u.test(text);
-    const feeling=globalThis.MemoryLayers.expressed(text);
+    const feeling=worry.test(text)||relief.test(text);
     const label=revision.test(text)?'更正':status?resultLabel[status]:anxious?'当时担忧':
       relief.test(text)?'后来感受':progress?'尝试与进展':start.test(text)?'准备与起因':feeling?'当时感受':'本人提及';
     if(!direct.has(row) && label==='本人提及')continue;
@@ -157,6 +182,7 @@ export function courseRecall(request,rows,answers,options){
       outcome=undefined;conflict=false;
     }
     previous=stage;
+    if(stage.label==='更正' && stage.status)active=active.filter(s=>!s.status || s.row===stage.root || s.status==='pending');
     active.push(stage);
     if(!stage.status || stage.status==='ended' && outcome && !revision.test(stage.row.text))continue;
     const prev=outcome?.row.e;

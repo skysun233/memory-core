@@ -1,68 +1,133 @@
-# 记忆核心 · Memory Core
+# 记忆核心 3.1
 
-**QQ Agent 的中文长期记忆插件 · 3.0Elite 正式版**
+适用于 QQ Agent 插件 API v1，插件标识为 `memory-core`。群里几个人同时发言时，插件结合点名、引用和近期对话，帮助助手判断该接哪一句。成员可以追问同群已送达的作品，也可以按指定顺序比较多张图片。
 
-上午，群里两位都叫“小白”的成员，一个说今天要写代码，另一个说要配服务器。下午群消息已经刷过几千条，其中一位问「我今天主要忙什么来着？」记忆核心按群、成员 ID 和日期查找原话。如果他中途改了计划，问「现在」和问「上午」可以找回不同的记录。
+[下载完整安装包](https://github.com/skysun233/memory-core/releases/download/v3.1/memory-core-3.1-full.zip) · [发布页与校验值](https://github.com/skysun233/memory-core/releases/tag/v3.1) · [更新说明](CHANGELOG.md) · [许可](LICENSE)
 
-[下载 3.0Elite 完整包](https://github.com/skysun233/memory-core/releases/tag/v3.0Elite) · [八层记忆](八层记忆.md) · [群聊接入](群聊接入说明.md) · [反馈问题](https://github.com/skysun233/memory-core/issues) · [MIT 许可](LICENSE)
+## 从 3.0Elite 升级
 
-## 3.0Elite 有什么新变化
+3.1 采用社区版的群聊、偏好和作品回看实现，继续读取 v2 格式的本地记忆库。请先备份，使用空目录安装。已有定制接入的使用者请对照下文重新核对钩子、图片权限和投递回执。
 
-群友说正在准备毕业答辩，Bot 建议对着镜子练开场白。群里聊了一阵别的事，这位群友说“我照你说的对着镜子试了三次”。几天后他再次提到答辩，Bot 可以顺势鼓励一句。即使当时没有点 QQ 的引用按钮，只要宿主保留了可验证的发言人和回复记录，插件也能核对这几轮对话。
+3.1 保留了主分支的八层星图和记忆健康检查。打开 `viz.html` 导入数据副本，即可在本机筛选各层记录。旧版独立的对话、关心提示和分层召回接口已由新版群聊流程替换。直接引用旧内部模块的宿主请先保留 [3.0Elite 发行包](https://github.com/skysun233/memory-core/releases/tag/v3.0Elite)。此前的[实现、文档与配套测试](https://github.com/skysun233/memory-core/tree/v3.0Elite)可通过旧标签查阅。
 
-- **分清谁参与了。** 只有成员自己的发言能对上时，提示只涉及这位成员的近况。缺少明确的 Bot 回应依据时，不声称陪伴过对方。
-- **分清事情到了哪一步。** 回顾准备、担忧、尝试、反馈和更正。“结束了”和“已经通过”分开判断。不能确认的情绪会标为背景。
-- **尊重边界。** 新增的关心提示不复述旧原话，遇到拒绝、撤回或归属冲突时会克制。接话仍由宿主控制。
-- **查看记忆。** 记忆星图按八层展示同一批记录，可检查来源、回复归属和撤回状态。原有 v2 记忆库可继续读取。
+**安装用完整安装包。** 它包含本地语义模型、运行库、插件代码和词典。源码包便于审阅和做离线测试，省去了运行库，两个包无须叠加安装。需要自备宿主和聊天模型。
 
-## 它会记住什么
+## 手动安装
 
-| 场景 | 插件怎样帮忙 |
-| --- | --- |
-| 群成员的称呼、偏好和当天任务 | 按发言人找原话，区分日期、改口和取消。同名且缺少足够线索时放弃指认。 |
-| 群友教过 Bot 的小事 | 从同一成员、同一次教学中找回步骤，减少把其他人插话当成教程的情况。 |
-| Bot 自己说过的话 | 根据宿主记录回查已发文本、回复对象及可用回执，区分答应过、发出去和确认送达。 |
-| 日常接话 | 在话题有联系时提供一条旧事线索。对方明确拒绝或情绪低落时减少打扰。 |
-| 关系记录 | 用「回忆我们的故事」「回忆我们的历史」查看初识、约定、感谢与共同经历。群聊要求可核实的回复关系。 |
-| 记忆星图 | 用浏览器打开 `viz.html`，选择本机的记忆文件，在动态星图中查看记录。 |
+1. 退出宿主。升级前把原来的整个 `memory-core` 目录和宿主内的插件设置另存到插件扫描目录之外，确认备份可读。单独核对 `data/memory-core.json` 的备份，这是旧记忆库。
+2. 将完整安装包解压到空目录。插件目录应直接包含 `skill.json`、`index.js`、`src/`、`engine/`、`data/dict.txt` 和 `vendor.zip`。请保留内层 ZIP，启动时由插件校验和解包。建议为下载、安装和解包预留 2 GiB，旧数据及备份另计。
+3. 全新安装可直接使用。升级同一实例时，将备份中的 **本实例** `data/memory-core.json` 复制到新目录的 `data/`。带有自定义词典时手动合并自定义条目。其他存档保留在备份中。向量索引可重建，避免沿用旧的 `vendor/` 或混装两版脚本。
+4. 将整理好的 `memory-core` 整个文件夹放入 `QQ Agent/resources/app/plugins/`。核对最终位置为 `QQ Agent/resources/app/plugins/memory-core/skill.json`，只保留一份启用的同名插件。大包采用手动安装。
+5. 启动宿主并启用插件。第一次启动需对离线包做完整性检查并展开 3,105 个文件。等到日志提示语义检索就绪，再查看 `memory_status`。旧实例可在原会话核对一条已知、可公开的记忆。新实例可用一条虚构偏好测试记录，再在同一会话询问并重启复查。
+6. 若升级后看不到原记录，请先停用并检查目录层级、实例和文件权限，保留两份数据。回退时先另存升级后的整个目录，再还原原版目录和设置，避免新版写入被覆盖。不要把两份 JSON 直接拼接。
 
-QQ Agent 决定何时唤醒 Bot，回复模型决定最终措辞。插件在回复前提供带来源的上下文。
+## 群聊与作品接入
 
-## 安装
+保留原有三个钩子。新增的判断函数由宿主在合适的阶段调用。插件只给出上下文或参考图计划，不接管收发、权限、扣费或图像生成。新安装不需要填写任何人的真实昵称。
 
-1. 从 [Releases](https://github.com/skysun233/memory-core/releases/tag/v3.0Elite) 下载 `memory-core-3.0Elite-full.zip`，并用 `SHA256SUMS.txt` 核对文件。完整包内含中文向量模型和本地运行库，适合手动安装。GitHub 自动生成的 Source code 仅含源码。
-2. 退出 QQ Agent。升级时先在插件目录外备份整个旧目录，尤其是 `data/`。使用定制多 Bot 桥接的实例需要先合并自己的入口和会话隔离逻辑。
-3. 将压缩包中的 `memory-core` 文件夹放入 `QQ Agent/resources/app/plugins/`。确认 `plugins/memory-core/skill.json` 与 `index.js` 同级。升级时保留原有记忆文件。
-4. 启动宿主，在插件管理中确认「记忆核心（3.0Elite）」已启用。首次加载会解开 `vendor.zip`。只使用规则检索时可以从源码安装，并把 `semanticMode` 设为 `off`。
-5. 用测试账号发「我今天主要是整理画册」，隔几轮再问「我今天主要忙什么来着？」。换个账号问同一句，检查是否只引用各自的记录。
+### 收件人与草稿
+
+1. 触发条目应包含 `mid`、`senderId`、`ts`（毫秒）及 `text`。由宿主传入真实 `atMe`、`hasExplicitMentions`、`addressedElsewhere`、`atNames`、`replyMessageId` 和可选的原作者编号 `quoteBy`。引用的正文与当前发言分开。`ctx.assistantNames` 可提供本实例称呼数组，显示名不用于身份校验。
+2. `ctx.store.recent(chatKey,{limit,includeSelf:true})` 同步提供同一会话的近期消息，含撤回、编辑、回复关系和助手的 `self:true`。宿主应在准备回复前调用 `groupAudience(ctx)`。`direct` 表示明确点名，`name` 表示自然称呼，`reply` 表示引用了助手，`quote` 表示其他或待核实的引用，`peer` 表示对其他成员说话，`mention` 表示仅提及助手，`open` 表示没有定向证据，`unknown` 表示来源不足。仅有称呼或引用不能用来授予执行权限。`peer` 时不应接话，`unknown` 时不要猜收件人。
+3. 必须同步新消息，再调用 `checkMemoryDraft(ctx,draft)`。它会核对原消息、会话、收件人、期间的改口和撤回。返回假时请取消这次投递或重新准备上下文。缺少实时历史的宿主无法识别准备期间发生的换人。
+4. 插件只在当前轮提示中区分原作者、引用者和被谈论的人。对玩笑、转述及推测降低采信，仍保留可核对的原话。规则可能误判，请以原话、平台投递状态和用户纠正为准。
+
+### 看图、比较和改图
+
+- 普通图片沿用下文的读取接口。可说“比较第三张和第一张”，按提问顺序返回。近十分钟有两到三条可核实的单图消息时才按序号取图。数量或顺序不清、混入另一种来源、附件不全时应重新引用。
+- 作品回看需要宿主明确启用单条回执。`after-tool` 的 `session.sent[]` 中必须提供 `type: 'image'`、`imageCount: 1`、`memoryArt: true`、`to`、`messageId`、`replyMessageId`、`recipientId`、毫秒时间 `at` 和 `receipt`。回执须为 `status: 'delivered'` 且 `messageId` 一致。仅对真实送达、明确属于本人请求的作品传此标记。改图可用 `baseMessageId` 指向同群同一发起人的旧版。保留同一会话编号和发送项下标来更新撤回或失败状态。
+- 群内可用“本群作品相册”“我的作品相册”“看看作品#编号”。按送达时间列出至多六条，编号仅在本群有效。可见作品允许其他成员追问。记录仅保存关联编号、时间和版本关系，不写入原图、链接和创作提示词。新作品写入时保留最近七日、至多 128 条，不能据此推断底层历史已经删除。
+- 作品计划含 `art: true` 及 `senderId: 'self'`。宿主须核对平台原消息确实由当前助手发送，确认本轮有权访问后才能返回 `self: true` 和统一标识 `senderId: 'self'`。严禁直接照抄请求参数构造回执。自动衔接通常有效两分钟，已验证的同一提问人看图回执可支持十分钟内继续追问。
+- `drawingIntent(text)` 返回 `request`、`discussion`、`statement`、`status` 或 `none`，分别表示绘图候选、讨论或停止、自述、查进度和未识别。只检查当前用户自己的原文。应在创作意图和费用登记两个阶段分别核对。取消候选不会撤销已提交的任务。真正的撤单要由宿主处理。
+- 引用旧作品改图时调用 `getMemoryRevisionPlan(ctx)`。仅在收到真实点名、有当前成员的有效同群作品、问题指向明确且草稿仍有效时才返回参考图。按版本回选限最近 45 分钟的版本链。版本链断开时不猜测。两图混合只选明确指定的本人作品。按以下方式在宿主读取原图后复查。执行前还需核对权限、实际意图、额度、任务撤销状态与去重。
+
+```js
+import { getMemoryRevisionPlan, readMemoryImages, drawingIntent } from './index.js'
+
+async function revisionInputs(ctx, readOriginal) {
+  const message = ctx.triggerEntries?.[0]
+  if (!message?.atMe || drawingIntent(message.text) !== 'request') return []
+  const expected = getMemoryRevisionPlan(ctx)
+  if (!expected.length) return []
+  const images = await readMemoryImages(ctx, readOriginal)
+  const current = getMemoryRevisionPlan(ctx)
+  if (images.length !== expected.length || JSON.stringify(expected) !== JSON.stringify(current)) return []
+  return images
+}
+```
+
+## 经历、短句与诊断
+
+- `episodeRecall` 默认开启，在原会话按发言人整理过去 180 天内有来源的记录。群聊结合原话、确认送达的回复和明确更正。私聊只看同一人的可靠自述。时间线提示使用 UTC。没有足够证据时请对方补充。不会为历史记录推测作者。
+- `dailyLinks` 默认开启，只给群聊提供与当下短句相关的线索。需开启 `groupReplyReview`。近况至少间隔 20 分钟，按场景检索 4 小时到 7 天。相同来源一周内避免重复提醒。宿主仍掌握是否发言的决定权。
+- 接入时按下文传入原始触发消息，保留同一轮的会话标识及消息数组。收到回执前保留本轮上下文，实际投递后通过 `after-tool` 提交结果。没有成功回执不会触发日常冷却。发送前重新调用 `checkMemoryDraft(ctx, draft)`。返回 false 时丢弃该草稿，重读上下文。旧记录缺少来源时，部分新能力仅对升级后的消息有效。
+- `memory_status` 显示实际容量、每日写入上限和半衰期。开发者可在初始化后调用 `memorySettings()` 查看数值和缺省项。只传部分配置时，活跃 10,000、归档 40,000、每日普通写入 5,000、半衰期 30 天。已有明确数值仍按有效范围应用。
+- 可选诊断 `memoryDiagnostics` 写入 `data/memory-trial.json`，保留最近 80 条阶段记录。使用随机轮次号和加盐来源短标记，不记录正文、账号、群名和图片。只有在宿主实际调用对应接口时才有相关阶段，不能据此判定模型理解了提示。
+
+## 群聊接续和图片
+
+在同一群里追问“你刚才怎么回我的”，插件会核对提问人、原文、回复和送达记录。多人插话时分别查找。引用原消息可以缩小范围。普通招呼、换话题和纠正有单独的处理。没有可靠记录时，请补充关键词或重新引用。
+
+图片功能需要宿主提供来源。输入消息可使用 `images` 数组或 `imageCount`。在 `before-llm-messages` 完成后，宿主可按以下方式把图片加入这次模型请求。示例中的两个回调由宿主实现。
+
+```js
+import { getMemoryImagePlan, readMemoryImages } from './index.js'
+async function prepareImages(ctx, readOriginal, attachOnce) {
+  const refs = getMemoryImagePlan(ctx)
+  if (!refs.length) return []
+  const images = await readMemoryImages(ctx, readOriginal)
+  if (!images.length || !await attachOnce(images)) return []
+  return refs.map(r => r.mid)
+}
+```
+
+- `readOriginal({chatKey, mid, senderId, ts, count})` 必须在当前群权限范围内按原消息读取，返回带有真实 `chatKey, mid, senderId, ts, images` 及最新撤回等状态的原始消息。不可用请求参数伪造返回字段。无权、来源不符、文件失效或撤回时返回空值。
+- `attachOnce` 按顺序把图片加入本轮模型输入，去除与当前附件的重复项。当前附件与旧图比较时当前图在前，明确指定多张旧图时按序号顺序。全部加入成功才返回真。读取失败时请移除本次比较所依赖的附件，必要时请用户重新引用。
+- 只有模型实际收到这些图片后，才能将返回的消息编号数组写入对应 `session.sent[]` 条目的 `viewedImageIds`。单一图片来源的文字回答还需 `type` 为 `text`，`to` 为当前群键，`replyMessageId` 为本轮提问编号，`messageId` 与 `receipt.messageId` 一致，`receipt.status` 为 `delivered`，并提供正文 `text` 和毫秒发送时间 `at`。由 `after-tool` 校验后建立关联。比较多条来源时不把回答归到任一张图上。
+- 新索引按群保存在现有库，记录消息编号、发言人、时间、数量或失效标记。查找范围七天，每群最多 1,024 条，随观察更新。索引不保存图片文件和下载地址。原有聊天事件、宿主缓存与备份各按原来的规则管理。缺少原图时，已有的可核对文字回答只能作为历史回答。
+
+## 群内偏好
+
+单条发送“查看我的记忆偏好”或“查看我的偏好依据”，可按本人原话核对。原群中的回复对群成员可见。附带的 `profile.html` 在本地解析自己的偏好回执，只展示粘贴的文字。支持“撤销上次偏好修改”“暂停我的群印象”“忘记我的群印象”“恢复我的群印象”。忘记后，恢复仅从新的本人消息重新学习。原始消息仍然保留。
+
+偏好提示与临时场景通过标准钩子生效。每次群触发要有单一成员和稳定的消息标识。完整的指令表、学习条件、时限和宿主接口见 [更新说明](CHANGELOG.md)。回退到旧版时，应先保存新库，旧版未实现这些新增限制。
+
+### 接入发送前检查
+
+如果宿主有自己的投递流程，可从入口导入 `checkMemoryDraft`。仅在单一来源的群聊、上下文钩子完成后使用。调用前先同步新到的控制消息和撤回。传递同一个 `messages` 数组、会话标识和可重新核验的原始触发消息。复查时限两分钟，过期、无依据或状态变化时返回假。宿主自行决定重新生成或取消投递。不要把同一个检查用于不相关的私聊或其他发送流程。
+
+```js
+import { checkMemoryDraft } from './index.js'
+function sendReviewed(ctx, draft, deliver) {
+  if (!checkMemoryDraft(ctx, draft)) return false
+  return deliver(draft)
+}
+```
+
+传入纯文字草稿后还会检查常见服务故障提示和问候时误带的任务播报。仅传 `ctx` 可用于复查来源。若宿主自行将连接故障直接发到聊天里，还须在宿主关闭该路径。
 
 ## 设置与数据
 
-| 设置 | 默认值 | 作用 |
+| 选项 | 出厂值 | 作用 |
 | --- | --- | --- |
-| `semanticMode` | `local` | 使用本地向量辅助召回。模型不可用时保留规则检索。 |
-| `embeddingGpu` | `vulkan` | 可切换为 `cpu`。实际后端取决于系统和驱动。 |
-| `llmRerankEnabled` | `false` | 开启后，部分私聊问题、日期与最多十条候选片段会交给配置的模型服务，可能产生费用。 |
-| `affinityEnabled` | `true` | 询问好感度时，用近 90 天可核实的共同经历和感谢估算熟悉度，每个活跃日计 10 分，最高 100 分。 |
-| `botMoodEnabled` | `true` | 在问候和询问心情时，参考 Bot 已发出的明确心情自述，最多影响三小时。 |
-| `memoryDiagnostics` | `false` | 生成本机诊断快照，可在星图里查看收录、检索和注入阶段。 |
+| `semanticMode` | `local` | 本地语义检索。设为 `off` 可跳过解包及向量初始化，保留文字检索。 |
+| `memberPreferences` | 开 | 按本人可靠原话计算群内偏好与临时场景。关闭后不学习和注入新增提示，已有停用规则继续生效。 |
+| `groupImageContext` | 开 | 在群内记录图片来源并提供取图计划。关闭后停用新增索引和图片接续。 |
+| `groupReplyReview` | 开 | 遇到对上句的追问时，在核对原消息和回执后提供少量上下文。 |
+| `importLegacyMemory` | 关 | 仅在无当前库且明确打开时尝试读取宿主旧情感记忆。与同一实例迁移当前库分开。 |
+| `memoryDiagnostics` | 关 | 开启后可写出本地诊断快照。关闭开关后已有文件仍保留。 |
+| `llmRerankEnabled` | 关 | 开启后可能把问题和最多十条私聊候选摘要发送给配置的模型服务。 |
 
-记忆原文保存在本机 `data/memory-core.json`，向量缓存和诊断文件也在 `data/`。请限制这个目录的访问权限。宿主可以把召回的片段交给回复模型，使用远端模型时请核对自己的隐私设置。反馈问题时请用虚构样例替换群聊原文、账号和密钥。
+升级时请核对宿主留存的设置。默认本地的是语义检索，宿主生成回复时仍可能把召回片段作为上下文发往其配置的聊天模型。安装后生成的记忆、索引、备份、诊断文件和自定义词表都应保存在可信的本地环境。展示页可用浏览器直接打开 `viz.html`，默认示例为演示数据。不要将自己的插件目录、可视化页面或数据目录公开到网络上。
 
-## 接入与验证
+## 常见情况
 
-宿主需支持 `before-context`、`before-llm-messages` 和 `after-tool`，同一轮共享会话标识。群聊需要稳定的群和成员 ID、消息 ID、时间戳及撤回状态。直接引用要能对应 `replyMessageId` 与 `session.sent[].messageId`。无引用的共同对话需要同一发送会话绑定原消息和接收人，并由本人后续发言印证。多个 Bot 请分开存储。仓库提供通用插件，宿主和特定账号的桥接由部署方维护。
+- **不能启动本地语义检索**。检查解包空间和写入权限。运行库来自原测试版，硬件和宿主运行环境会影响后端选择。日志提示校验失败时，从完整包重新取出原始 `vendor.zip`，不要禁用校验。也可先设置 `semanticMode` 为 `off` 并重载。
+- **看不到刚才那一轮问答**。宿主需要提供稳定的消息、会话和发言人标识，发送后还要回传同一条消息的送达状态。遇到歧义、缺少回执或已撤回时，插件宁可少引用。具体字段见改动说明。
+- **希望停止引用一段记忆**。可先说“先别再提纸雕了”，希望继续时说“可以再提纸雕了”。需要按关键词处理本人记录时，让宿主调用 `memory_forget` 预览，核对范围后在原会话中确认。停止引用会保留原始记录。彻底清除数据还需分别处理本机存储、备份和宿主历史。
 
-在干净的源码目录中使用 Node.js 22.18 或更新版本运行测试。PowerShell 示例：
+## 源码与复现
 
-```powershell
-$files = Get-ChildItem -Path .,engine -Filter *.test.mjs
-node --test $files.FullName
-node test.mjs
-```
+从仓库检出时在仓库根目录运行测试。使用发布附件中的源码包时，解压后在包含 `memory-core/` 和 `tests/` 的上一级目录，使用 Node.js 24 运行 `node --test tests/community.test.mjs`。这些测试使用合成消息和独立临时目录，无须聊天账号或下载模型。插件源码采用 ES 模块，无需编译。若要从源码组成完整目录，请将同版完整安装包中的 `vendor.zip` 原样放到 `memory-core/` 内。只打包该插件目录，勿混入使用过的实例数据。
 
-发布前的固定群聊回放中，98 道有必需证据的题目，明确提问命中 90 道，自然接话命中 79 道。指标只检查检索结果。部分结果还会带入无关成员名字，含蓄追问、复杂引用和临时改口也可能漏判。真实群聊语料仅用于本地验证。公开测试包括同名成员、跨时段、撤回和宿主历史翻页等合成场景。
-
-## 致谢与许可
-
-感谢群友分享《记忆核心 V4.4 作者对照包》。关系记录和情绪信号模块及其基础测试经授权整合。项目源码采用 [MIT 许可](LICENSE)。完整包所含模型和运行库见 [第三方说明](THIRD_PARTY.md)。
+内层 `vendor.zip` 的 SHA-256 为 `3648c5492cd895d1331a5264759d8fb49a74da7fc727de67a351d9b176ea9406`。原插件、模型与第三方依赖归各自权利人所有，依赖所附许可随运行库保留。

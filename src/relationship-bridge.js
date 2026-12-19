@@ -11,8 +11,6 @@ export function quietNow(text){
     !/还记得|上次|那天|以前|当时|回忆|为什么|怎么哄|不再生气|不生气了/u.test(text));
 }
 
-// Only apply the stricter rule to profile writes. A lesson about hugs or
-// a concrete change to a schedule is still an ordinary event.
 export function transientSignal(text,profile){
   const state=signal(text);
   if(state==='boundary')return 'boundary';
@@ -88,6 +86,17 @@ export function storyRecall(store,key,question,options){
     return {prompt:'近90天可核实的共同经历或感谢共涉及'+count+'天。好感度参考值 '+(count*10)+'/100，仅表示互动熟悉程度，不代表真实感情。',
       used:[...new Set(b.ids)].map(id=>refs.get(id)).filter(Boolean)};
   }
+  if(command&&['最早','初识','难忘'].includes(options.selection)){
+    const selected={selection:options.selection,historical:true,limit:1};
+    const first=api.inspect(selected),last=api.inspect(selected);
+    if(!first.entries.length||first.version!==last.version)return unavailable;
+    const e=last.entries[0],when=new Date(e.at+28800000).toISOString().slice(0,10);
+    const detail=e.detail===e.type?'我们初次见面':e.detail;
+    const prompt=(options.selection==='难忘'?'我想起了这件事。':'我能核对到的最早一条记录是 ')+when+
+      (e.type==='感谢'?'，你当时特意跟我道了谢，提到了「':e.type==='约定'?'，你提到我们的约定是「':'，你当时提到「')+
+      detail+'」。'+(options.selection==='难忘'?'':'更早有没有过，我还不能确定。');
+    return {prompt,used:[...new Set(last.ids)].map(id=>refs.get(id)).filter(Boolean)};
+  }
   const used=[];
   const prompt=api.answer('回忆 我们的'+command[1],ids=>{
     for(const id of new Set(ids))if(refs.has(id))used.push(refs.get(id));
@@ -96,8 +105,6 @@ export function storyRecall(store,key,question,options){
   return {prompt,used};
 }
 
-// Only first-person, already sent, unambiguous statements. No hidden thoughts,
-// quoted speech or user labels. Interpret the most recent statement only.
 function moodRecall(store,key,query,options,now,speaker){
   const ask=/^(?:你|你现在|你今天)(?:的)?心情(?:怎么样|如何|好吗|好不好)[呀啊嘛]?[？?。!！]*$/u.test(query);
   if(!ask && !/^(?:早安|晚安|你好呀|早上好|晚上好)[~～呀啊!！。]*$/u.test(query))return;

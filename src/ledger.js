@@ -1,14 +1,3 @@
-// ledger.js —— 「账本」结构化记忆（P1-1）
-//
-// 问题：聚合类问题（「借出去一共多少」「哪笔最小」「两边哪边大」「还清了没有」）
-// 靠语义相似度检索永远拼不出完整清单——单条记录分数低，全部落选。
-// 方案：写入时就把「谁、多少、借/欠/还、哪天」抽成结构化条目，存到 chat.ledger；
-// 聚合问题直接枚举账本，不再依赖相似度。
-//
-// 只做确定性规则抽取（无模型），保证回放可复现。金额统一换算成元。
-// 设计原则：**宁可少记，不可记错**——账本错了比没有更糟。
-// 因此只接受「明确的当事人 + 高置信动词」的组合；任何一项不确定就不记。
-
 const NUMBER_DIGITS = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
 const CN_NUM = '[零〇一二两三四五六七八九十百千万]{1,8}';
 const AR_NUM = '\\d{1,7}(?:\\.\\d+)?';
@@ -35,7 +24,6 @@ function chineseValue(text) {
   return seenUnit ? total + section + digit : null;
 }
 
-/** 口语金额：一百二=120、两百五=250、一千二=1200、五十=50。 */
 export function amountValue(raw) {
   const text = String(raw || '').trim();
   if (!text) return null;
@@ -55,7 +43,6 @@ export function amountValue(raw) {
   return chineseValue(normalized);
 }
 
-// 动作、当事人和金额必须在同一分句中，不能从旁句猜名字。
 const person = '\\s*@?([\\p{Script=Han}]{2,5}?|[a-zA-Z][a-zA-Z_]{1,19})\\s*';
 const value = '\\s*(' + NUM + ')\\s*(块钱|块|元)?(?=$|钱$|了$|下周|约好|说好)';
 const prefix = '^(?:今天|昨天|前天|刚刚|刚才|上次|当天|后来|已经|又|才|就|还|刚|先|这次|这回|上周|之前|上个月){0,3}';
@@ -79,10 +66,6 @@ function dueHintOf(sentence) {
     ?? '';
 }
 
-/**
- * 从一条消息里抽取账本条目。
- * @returns {Array<{party,amount,rawAmount,direction,date,status,dueHint,text}>}
- */
 export function extractLedger(text, at) {
   const body = String(text || '');
   if (!/[借欠垫还转补]/u.test(body) || /[?？]|如果|假如|假设|比如|打算|准备|听说|据说|并非|不是|没(?:有)?(?:借|欠|还)|[“「『"‘]|说[，,:：]/u.test(body)) return [];
@@ -106,7 +89,6 @@ export function extractLedger(text, at) {
   return entries;
 }
 
-/** 把新条目并进已有账本：还清时按「同一个人 + 同金额」核销最早未结条目。 */
 export function mergeLedger(existing, incoming) {
   const ledger = Array.isArray(existing) ? existing : [];
   for (const entry of incoming) {
@@ -117,12 +99,12 @@ export function mergeLedger(existing, incoming) {
         && (item.direction === 'lend' || item.direction === 'owe')
         && Math.abs(item.amount - entry.amount) < 0.01);
       if (open) {
-        // Keep the original match, but require the repayment's own source to show it as settled.
+
         open.settlement = { source: entry.source, date: entry.date, text: entry.text };
       }
-      continue; // 没有匹配的未结条目 → 不把「还款」当成新账
+      continue;
     }
-    // 同一句重放（回放幂等）不重复记
+
     const duplicate = ledger.some((item) => item.party === entry.party && item.amount === entry.amount
       && item.direction === entry.direction && !item.removed
       && (entry.source || item.source
@@ -134,9 +116,6 @@ export function mergeLedger(existing, incoming) {
   return ledger;
 }
 
-/** Resolve against canonical events, never against a stored derived status alone.
- * Legacy rows need one exact sentence/time match; ambiguous or missing sources fail closed.
- */
 function ledgerSource(entry, events) {
   const matches = events.filter((event) => entry.source
     ? event.id === entry.source.eventId && event.at === entry.source.at
@@ -146,7 +125,6 @@ function ledgerSource(entry, events) {
   return matches.length === 1 ? matches[0] : null;
 }
 
-/** Keyword deletion closes over debt and repayment sources, including fact-chain deletion. */
 export function forgetLedger(ledger, events, hit) {
   for (const entry of ledger || []) {
     if (hit(entry.text) || hit(entry.party) || ledgerSource(entry, events)?.removed) entry.removed = true;
@@ -156,7 +134,6 @@ export function forgetLedger(ledger, events, hit) {
   }
 }
 
-/** Project only supported rows and settlement state from the currently visible sources. */
 export function visibleLedger(ledger, events, visibleEvents, now = Date.now()) {
   const visible = new Set(visibleEvents.filter((event) => !event.removed));
   const result = [];
@@ -167,7 +144,7 @@ export function visibleLedger(ledger, events, visibleEvents, now = Date.now()) {
     const settlement = entry.settlement;
     const settled = settlement && !settlement.removed && settlement.date <= now
       && visible.has(ledgerSource(settlement, events));
-    // Legacy settled flags have no repayment provenance: do not assert repayment.
+
     result.push({ ...entry, status: settled ? 'settled' : 'open',
       settledAt: settled ? settlement.date : undefined });
   }
@@ -183,10 +160,6 @@ function day(ts) {
   return `${date.getMonth() + 1}月${date.getDate()}日`;
 }
 
-/**
- * 生成账本摘要 section 行。问题涉及借出/欠款/还款/金额对比时使用。
- * 不直接算答案，只把账本完整、按时间排好列出来，让答题模型自己算。
- */
 export function ledgerSummary(ledger, now = Date.now()) {
   if (!Array.isArray(ledger) || !ledger.length) return [];
   const sorted = [...ledger].sort((a, b) => a.date - b.date);

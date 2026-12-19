@@ -40,7 +40,7 @@ export function extractProfile(text) {
         if (value) facts.birthday = value;
       }
     }
-    // A form or reminder can say both dates. Only use the explicitly corrected one.
+
     if (/生日[^。！？!?；;]{0,18}(?:写成|填成|写错|记错|纠正)|我(?:的|自己(?:的)?)生日/.test(body)) {
       for (const match of body.matchAll(correction)) {
         const before = body.slice(Math.max(0, match.index - 60), match.index);
@@ -54,7 +54,7 @@ export function extractProfile(text) {
       }
     }
   }
-  // [birthday-index] 「我是阳历4月17」「我生日是阳历4月17」这类无「生日」二字的自述
+
   {
     const direct = body.match(/(?:我|本人)(?:的)?(?:生日)?\s*(?:是|在|过)?\s*(阳历|公历|农历|阴历)\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?/u);
     if (direct) {

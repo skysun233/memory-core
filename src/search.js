@@ -99,8 +99,7 @@ function passages(event, excerptChars) {
     const s = start + lead;
     parts.push({ excerpt, normalized: normalized(excerpt), start: s, end: s + excerpt.length });
   };
-  // [secom] 主题分段：长文先按段落/句子边界切成语义连贯的块，再在块内滑窗。
-  // 全程只用原文下标，绝不拼接改写（否则 excerpt 与原文对不上，渲染会变成省略号）。
+
   if (text.length > excerptChars * 1.6) {
     const boundaries = [];
     const paragraphRe = /[^\n]+/gu;
@@ -110,7 +109,7 @@ function passages(event, excerptChars) {
     for (const [pStart, pEnd] of boundaries) {
       const length = pEnd - pStart;
       if (length <= excerptChars * 1.25) { pushWindow(pStart, pEnd); continue; }
-      // 过长段落按句号切
+
       let cursor = pStart;
       const segment = text.slice(pStart, pEnd);
       for (const m of segment.matchAll(/[^。！？!?；;]*[。！？!?；;]?/gu)) {
@@ -162,7 +161,7 @@ function scorePassages(matches, parts, values, intent) {
       if (/一共|总共|总计|合计|数过|数了|数出|统计/.test(part.excerpt)) score += 24;
     }
     if (matches.some((term) => term.core && term.matches(part.normalized))) score += 15;
-    // On a tie, keep the shorter final window.
+
     if (score > bestScore || (score === bestScore && i === last && part.excerpt.length < best?.excerpt.length)) {
       best = part;
       bestScore = score;
@@ -199,7 +198,7 @@ function excerptFrom(part, length) {
 
 function contextualExcerpt(part, text, length) {
   if (length <= 110 || text.length <= length) return excerptFrom(part, text.length);
-  // Spend spare characters on the clause that contains the match, including its attribution.
+
   const punctuation = /[。！？!?；;，,\n]/u;
   let start = part.start;
   let end = part.end;
@@ -219,7 +218,6 @@ function contextualExcerpt(part, text, length) {
   return excerptFrom({ start, end, excerpt: text.slice(start, end).trim() }, text.length);
 }
 
-/** Expand a ranked match to complete source sentences while staying in the same paragraph. */
 export function sentenceExcerpt(event, limit) {
   const excerpt = event.excerpt ?? event.text;
   if (event.text.length <= limit) return event.text;
@@ -247,10 +245,6 @@ export function sentenceExcerpt(event, limit) {
   return excerptFrom({ start: left + from, end: left + through, excerpt: paragraph.slice(from, through).trim() }, event.text.length);
 }
 
-/**
- * Rank passages using dictionary words, overlapping CJK substrings and
- * same-corpus document frequencies. Preserve the event as their source.
- */
 export function rankPassages(query, candidates, excerptChars, { requireAnchor = false, archiveBefore } = {}) {
   const terms = queryTerms(query);
   if (!terms.length || !candidates.length) return [];

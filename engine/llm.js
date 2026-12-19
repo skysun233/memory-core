@@ -1,18 +1,3 @@
-// engine/llm.js —— 2.1.18Extreme 的模型调用适配层
-//
-// 三条纪律：
-//   1. 默认什么都不调：没有配置/没有额度时，所有能力返回 null，调用方走确定性规则；
-//   2. 比赛只走评测网关：OPENAI_BASE_URL 存在时优先网关，绝不直连供应商；
-//   3. 产品环境先宿主、再插件配置：装进 QQ Agent 就跟随聊天模型，不额外要 key。
-//
-// 四档降级（按可用性从高到低）：
-//   gateway  —— 评测网关（OPENAI_BASE_URL，比赛唯一合法路径）
-//   host     —— 宿主 src/llm.js 的 chatCompletion（产品环境首选，跟随聊天模型）
-//   direct   —— 插件设置 api.{baseUrl,apiKey,model}（独立部署）
-//   off      —— 全部失败：返回 null，调用方回退到规则
-//
-// 所有调用都受「单次上限 + 每日预算」约束；预算用尽后本进程内不再尝试模型。
-
 const MAX_PENDING = 2;
 
 function todayKey(now = Date.now()) {
@@ -21,7 +6,7 @@ function todayKey(now = Date.now()) {
 }
 
 function textTokens(text) {
-  // 中文粗估：1 个汉字 ≈ 1 token，英文 ≈ 4 字符/token。这里只需一个保守上界。
+
   const s = String(text ?? '');
   let cjk = 0;
   for (const ch of s) if (/[\u3400-\u9fff]/u.test(ch)) cjk += 1;
@@ -33,7 +18,7 @@ function messagesTokens(messages) {
 }
 
 function envHeaders(tag) {
-  // 比赛网关用这几个头记账；产品环境没有这些环境变量时就是空对象。
+
   const headers = { 'X-Bench-System': 'memory-core', 'X-Bench-Phase': 'retrieve', 'X-Bench-Tag': tag };
   for (const [env, header] of [
     ['BENCH22_RUN', 'X-Bench-Run'],
@@ -67,13 +52,6 @@ async function postJson(url, body, { apiKey = '', signal, headers = {}, redirect
   return res.json();
 }
 
-/**
- * 创建 LLM 适配器。
- * @param {object} opts
- * @param {object} opts.settings 插件设置（skill.json 的 settings 合并后）
- * @param {string} opts.root     插件根目录
- * @param {Function} opts.log
- */
 export function createLlm({ settings = {}, root = '', log = () => {} } = {}) {
   const cfg = settings?.extreme?.llm && typeof settings.extreme.llm === 'object' ? settings.extreme.llm : {};
   const enabled = cfg.enabled !== false;
@@ -120,21 +98,16 @@ export function createLlm({ settings = {}, root = '', log = () => {} } = {}) {
     return { baseUrl, model, apiKey: String(api.apiKey || api.key || '') };
   }
 
-  /** 当前可用的最高档位。 */
   function tier() {
     if (!enabled || cfg.prefer === 'off') return 'off';
     if (process.env.OPENAI_BASE_URL && !gatewayConfig()) return 'off';
     if (gatewayConfig()) return 'gateway';
     if (cfg.prefer === 'direct' && directConfig()) return 'direct';
-    if (cfg.prefer === 'host') return 'host';       // host 能否用要异步探测
+    if (cfg.prefer === 'host') return 'host';
     if (directConfig()) return 'direct';
     return 'host';
   }
 
-  /**
-   * 调一次对话模型。永远不抛错：失败返回 null，由调用方回退规则。
-   * @returns {Promise<{content:string, tier:string, usage:{in:number,out:number}}|null>}
-   */
   async function dispatch(messages, maxTokens, tag, signal) {
     if (!enabled || cfg.prefer === 'off' || !Array.isArray(messages) || !messages.length) return null;
     const estimate = messagesTokens(messages);
@@ -212,7 +185,7 @@ export function createLlm({ settings = {}, root = '', log = () => {} } = {}) {
       }, duration);
     });
     pending++;
-    // An uncooperative transport still occupies its slot after the caller has fallen back.
+
     const job = dispatch(messages, maxTokens, tag, controller.signal).finally(() => { pending--; });
     try {
       return await Promise.race([job, expired]);
@@ -221,7 +194,6 @@ export function createLlm({ settings = {}, root = '', log = () => {} } = {}) {
     }
   }
 
-  /** 从回复里抠第一个完整 JSON 对象（容忍 ```json 包裹）。 */
   function extractJson(text) {
     const s = String(text ?? '');
     const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -257,7 +229,7 @@ export function createLlm({ settings = {}, root = '', log = () => {} } = {}) {
     tier,
     budgetLeft,
     stats: () => ({ tier: tier(), day, usedTokens, dailyTokenBudget, pending, lastError }),
-    /** 宿主/网关/直连是否至少有一条可用（host 需要异步探测，这里只做粗判）。 */
+
     configured: () => tier() !== 'off',
   };
 }

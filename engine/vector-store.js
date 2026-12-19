@@ -1,24 +1,3 @@
-// engine/vector-store.js —— 事件向量索引（2.1.18Extreme）
-//
-// 为什么单独存一份，而不是把向量塞进 memory-core.json：
-//   1. 记忆库是用户资产，向量只是派生数据；分文件坏了可以整份删掉重建，不动记忆；
-//   2. memory-core.json 每次 flush 全量重写，塞进 512 维向量会让文件膨胀十倍；
-//   3. 换模型时只清向量文件，不需要迁移记忆。
-//
-// 存储格式（data/memory-core-vectors.json）：
-//   {
-//     "version": 1,
-//     "model": "bge-small-zh-v1.5",   // 模型变了整份失效
-//     "dims": 512,
-//     "quantized": "int8",             // 归一化后 int8 量化：512 维 ≈ 683 base64 字符
-//     "events": { "<eventId>": "<base64 int8>" },
-//     "meta": { "createdAt": 0, "updatedAt": 0, "count": 0, "modelDir": "..." }
-//   }
-//
-// 增量：只给新事件算向量；事件被淘汰时下次保存顺手清理。
-// 量化：向量已 L2 归一化，分量 ∈ [-1,1]，q = round(v*127)；
-//       两个量化向量的余弦 ≈ dot(q1,q2) / (127^2)，误差 < 1e-2，对召回排序足够。
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -60,7 +39,6 @@ export function dequantize(base64) {
   return out;
 }
 
-/** 量化向量余弦：点积 / 127²。 */
 export function quantizedCosine(a, b) {
   if (!a || !b || a.length !== b.length) return 0;
   let sum = 0;
@@ -74,7 +52,7 @@ export class VectorIndex {
     this.log = log;
     this.model = model;
     this.dims = dims;
-    this.events = new Map();      // eventId -> base64 int8
+    this.events = new Map();
     this.dirty = false;
     this.loaded = false;
     this.meta = {};
@@ -118,7 +96,6 @@ export class VectorIndex {
     this.dirty = true;
   }
 
-  /** 清理已不存在的事件（事件被裁剪/删除后索引不该留垃圾）。 */
   prune(aliveIds) {
     const alive = aliveIds instanceof Set ? aliveIds : new Set(aliveIds || []);
     let removed = 0;

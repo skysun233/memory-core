@@ -1,5 +1,3 @@
-// Preserve typed metadata from the old writer. A nickname or event id
-// by itself is never a sender identity or a platform message id.
 export function legacyIdentity(key,item){
   if(!key.startsWith('group:') || item.self || item.who==='self' || item.recalled || item.revoked || item.removed)return {};
   const valid=x=>typeof x==='string'?x.trim():Number.isSafeInteger(x)?String(x):'';

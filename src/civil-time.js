@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-// Epoch timestamps stay absolute. Only calendar-day arithmetic and display use this context.
 const offsets = new AsyncLocalStorage();
 export const calendarOffset = () => offsets.getStore() ?? null;
 export const withCalendarOffset = (minutes, fn) => offsets.run(minutes, fn);
@@ -14,8 +13,6 @@ export function timestampOffset(raw) {
   return (match[1] === '+' ? 1 : -1) * (hours * 60 + minutes);
 }
 
-// Store the wall clock as UTC fields. Mutating those fields then translating back
-// avoids both host DST transitions and changes to the process-wide time zone.
 class OffsetDate {
   constructor(timestamp, minutes) {
     this.shift = minutes * 60000;

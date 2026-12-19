@@ -3,8 +3,6 @@ import { eventSchedules } from './schedule.js';
 import { fullDate, parseChineseDate } from './date-utils.js';
 import { calendarOffset, withCalendarOffset } from './civil-time.js';
 
-// Keep the person and the material detail together. A match on a date or a
-// conversational phrase alone cannot identify whose story the user means.
 const surnames = '赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦许何吕张孔曹严金魏陶姜谢邹苏潘范彭鲁马方任袁柳唐薛雷贺罗郝安常傅齐顾孟黄萧尹姚邵江林钟徐高夏蔡田杜叶程邓刘曾胡卢丁梁温侯邱董于余陆杨';
 const titledName = new RegExp(`[${surnames}](?:阿姨|叔叔|师傅|老师|师父|教练|医生|经理|主任|工|姐|哥|叔|姨|总|队)`, 'u');
 const relative = /孙子|孙女|外孙女?|侄女|侄子|外甥女?|女儿|儿子/;
@@ -72,8 +70,7 @@ function promisedDateEvidence(history, query) {
   candidates.sort((a, b) => b.event.at - a.event.at || (b.event.turn ?? 0) - (a.event.turn ?? 0));
   const best = candidates[0];
   if (!best || candidates.some((item) => item.person !== best.person)) return null;
-  // If the same person later canceled or changed a plan, let broader retrieval
-  // show the competing accounts instead of privileging the original promise.
+
   if (history.some((event) => event.who === best.event.who && event.speakerId === best.event.speakerId
     && (event.at > best.event.at || (event.at === best.event.at && event.turn > best.event.turn))
     && event.text.split(/[。！？!?\n]/u).some((sentence) => sentence.includes(best.person)
@@ -193,8 +190,6 @@ export function linkedBookContext(event, limit) {
   return (prefix + fragment).slice(0, limit);
 }
 
-// A correction can be a reply with no topic nouns. Pair it only with a
-// nearby, strongly matching turn from the very same exchange.
 export function correctedExplanation(history, query) {
   if (!/怎么回事|什么原因|为啥|为什么|怎么(?:又|老是|总是)/.test(query)) return null;
   const terms = [...new Set([...topicWords.segment(query)].filter(({ segment, isWordLike }) =>
@@ -215,12 +210,6 @@ export function correctedExplanation(history, query) {
   return null;
 }
 
-// A quoted quantity or date can itself be the mistaken part of the question.
-// Use the person and topic to identify their correction independently of it.
-// [revise-oral] 口语纠正的高频形态，旧正则一个都不认：
-//   ① 「不对，不是八斤半，是九斤二」（否定旧值 + 给新值）← 最常见
-//   ② 「说错了，是九斤二」③ 「我记错了，应该是九斤二」
-//   旧版只认「说错了」这种不带新值的写法，以及「更正为/应改为」这种书面语。
 const revised = /(?:说|记|写|算|填|看)(?:错|岔|反|混)了|更正(?:一下|为|了)|应改为|改成了|以.{1,14}为准|(?:不对|不准确|弄错|搞错)[^。！？!?]{0,14}(?:不是|并不是)|(?:不是|并不是)[^。！？!?]{1,20}(?:是|改为|应为)/u;
 const scalar = /(?:[\d零〇两一二三四五六七八九十百千万.点]+|多少|几)\s*(小时|分钟|公斤|厘米|毫米|毫升|千米|公里|元|块|斤|米|升|度|岁|页|号|日|点)/gu;
 const calendarValue = /(?:\d|[一二三四五六七八九十])(?:月|[日号]|点)|初[一二三四五六七八九十]|周[一二三四五六日天]/u;

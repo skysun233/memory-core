@@ -26,7 +26,6 @@ function relativeExpiration(text, at) {
   return duration ? addDays(at, Number(duration[1]) * (duration[2] === '周' ? 7 : 1)) : Infinity;
 }
 
-/** Apply first-person, current constraints to a related decision in private chat. */
 export function relatedFoodPreferences(history, query, now) {
   const restaurants = foodRequest.test(query);
   const personalFood = /吃什么|吃啥|点什么|点啥|推荐[^，。！？!?\n]{0,10}(?:菜|口味)|挑[^，。！？!?\n]{0,8}(?:吃的|菜)|想吃点[^，。！？!?\n]{1,18}怎么选/u.test(query);
@@ -43,7 +42,7 @@ export function relatedFoodPreferences(history, query, now) {
       if (unknown.test(excerpt)) continue;
       if (locationOpen && locality.test(excerpt) && place.test(excerpt)
         && /推|店|馆子|吃饭|餐厅|下馆子/u.test(excerpt)) {
-        // Once the latest instruction is expired, do not fall back to an older location.
+
         locationOpen = false;
         if (now < relativeExpiration(excerpt, event.at)) matches.push({ event, excerpt, kind: 'locality' });
       }
@@ -63,7 +62,6 @@ const lesson = /后来才知道|这才知道|学会了|弄明白了|吸取教训
 const error = /做砸了|糊了|煮坏了|烧焦|炒成了?|煮成了?|烤焦|不熟|太咸|太硬|失败了|翻车/u;
 const negativeTask = /(?:给|帮)(?:爸|妈|朋友|同事|小孩|孩子|客人)[^。！？!?\n]{0,12}(?:做饭|做菜)|不想做|没有要做/u;
 
-/** Only recall a technique if the user's own earlier trial concerned the same dish family. */
 export function priorCookingTrial(history, query) {
   const dish = query.match(cookingFamily)?.[0];
   if (!dish || !cooking.test(query) || negativeTask.test(query)) return [];

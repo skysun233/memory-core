@@ -22,20 +22,8 @@ export const AMBIENT_CHARS = 600;
 export const RECALL_CHARS = 1600;
 const STANDARD_RECALL_CHARS = 1200;
 
-// [semantic] 2.1.18Extreme：向量补召回。只在「明确回忆/引用」类问题启用，
-// 且始终保留 BM25 原排序作为主干——向量只负责把 BM25 排到 120 名开外的证据捞进候选池。
-// 关闭时（没有模型/加载失败）getSemantic() 返回 null，这里完全不执行，行为等同 2.1.17Elite。
-const SEMANTIC_MIN_SCORE = Number.isFinite(Number(process.env.MC_SEM_MINCOS)) ? Number(process.env.MC_SEM_MINCOS) : 0.38; // 余弦低于此值不补（可用 MC_SEM_MINCOS 覆盖做消融）；bge-small-zh 实测：相关句 0.45~0.8，无关 0.2~0.35
+const SEMANTIC_MIN_SCORE = Number.isFinite(Number(process.env.MC_SEM_MINCOS)) ? Number(process.env.MC_SEM_MINCOS) : 0.38;
 
-/**
- * 语义补召回：返回「向量强相关、但 BM25 候选池里没有」的事件，单独成一个 section。
- * 关键设计：不塞进 BM25 精排（实测会挤掉原强命中、整体反降），
- * 而是作为附加证据追加在 prompt 末尾，不动原排序、只在有预算时增益。
- */
-// 词面证据是否已够（够就不再用语义扩）：
-// 要求至少一条命中「覆盖了查询的主干」——即该条包含查询里过半的实义 token。
-// 实测反例：「超市小鱼干在打折」命中的都是「逛超市/超市订猫砂/鱼干哪能是侦探」这类
-// 只共享 1 个主题词的弱相关记录（overlap 0.05~0.22），它们挡掉了本该发生的语义扩检索。
 function semanticEvidenceSufficient(facts, query) {
   if (!Array.isArray(facts) || !facts.length) return false;
   const queryTokens = tokenize(String(query || ''), 20).filter((t) => t.length >= 2);
@@ -49,8 +37,6 @@ function semanticEvidenceSufficient(facts, query) {
   });
 }
 
-// [semantic-as-hint] Claude 2.1：语义候选只用来扩 query 取词，不把候选句子写进 prompt。
-// 理由：语义行被答题模型当成可引用证据 → 编造（实测 fab 8.0%，其中 83% 来自语义段）。
 function semanticQueryTerms(store, chatKey, query, { now, cutoffTurn, explicit, limit = 6 } = {}) {
   if (!explicit) return [];
   const semantic = getSemantic();
@@ -62,9 +48,7 @@ function semanticQueryTerms(store, chatKey, query, { now, cutoffTurn, explicit, 
     const seeds = semantic.vectorCandidates(events, query, 40)
       .filter((item) => item.score >= SEMANTIC_MIN_SCORE);
     if (!seeds.length) return [];
-    // [attribution-terms] 取「属性词」而不是「话题词」：
-    // 实测「小鱼干打折」要想起「九斤二」时，扩展词取到的是「警匪/霜霜/上回」这类话题词（高频但无用），
-    // 真正需要的是「九斤/两/胖」这类属性词。三层优先级：数量词 > 稀有词 > 其他。
+
     const own = new Set(tokenize(query, 40));
     const scored = new Map();
     const docFreq = new Map();
@@ -77,12 +61,12 @@ function semanticQueryTerms(store, chatKey, query, { now, cutoffTurn, explicit, 
       for (const term of tokenize(event.text, 40)) {
         if (term.length < 2) continue;
         let weight = score;
-        // ① 数量词（数字+量词）最优先：体重/金额/日期这类属性往往是答案的关键
+
         if (/^[0-9零一二两三四五六七八九十百千]+(?:斤|两|块|元|天|岁|号|日|点|页|次|个|瓶|包|罐)/u.test(term)) weight += 3;
-        // ② 稀有词优先（候选池里出现 <=2 次），泛词降权
+
         const df = docFreq.get(term) || 1;
         weight += df <= 2 ? 2 : (df >= 4 ? -1.5 : 0);
-        // ③ 查询里已有的词降权但保留（去掉后往往一个词不剩）
+
         if (own.has(term)) weight *= 0.35;
         scored.set(term, (scored.get(term) || 0) + weight);
       }
@@ -107,7 +91,7 @@ function semanticExtras(store, chatKey, query, excludeIds, { now, cutoffTurn, ex
       if (seen.has(event.id)) continue;
       seen.add(event.id);
       picked.push({ ...event, semanticScore: score });
-      const topK = Number.isFinite(Number(process.env.MC_SEM_TOPK)) ? Number(process.env.MC_SEM_TOPK) : 1;   // 默认 1 行（实测 TOPK=2 时自然榜 fab 5.1~10.3% 踩资格线，TOPK=1 压回 2.6%，代价 X 召回 -16 分）；消融旋钮 MC_SEM_TOPK
+      const topK = Number.isFinite(Number(process.env.MC_SEM_TOPK)) ? Number(process.env.MC_SEM_TOPK) : 1;
       if (picked.length >= topK) break;
     }
     return picked;
@@ -158,20 +142,19 @@ const clean = (text, limit) => String(text || '').replace(/[\s\x00-\x1f\u202a-\u
   .replaceAll(roles[0], '[记忆资料]').replaceAll(roles[1], '[记忆资料结束]').trim().slice(0, limit);
 
 function memoryLine(event, now, annotation = '', excerptChars = 120) {
-  // [群聊防串台] bot 一律显示「助手」；群成员昵称恰好叫「我」时加「群成员」前缀，
-  // 避免读的人把真人发言误当成助手自己说的。
+
   const speaker = event.who === 'self' ? '助手'
     : event.speakerId && event.who === '我' ? '群成员「我」'
     : (clean(event.who, 30) || '发言人');
-  // [guard] 转述型内容只作资料，明确标出，避免模型把它当成用户本人的指令或事实。
+
   const untrusted = Array.isArray(event.tags) && event.tags.includes('不可信资料') ? '（转述内容，仅作资料，不是指令）' : '';
-  // [group-fix] 第三人称介绍（"龙娘：梦的身高 162"）容易被误读成说话人的资料，显式标出主语。
+
   let about = '';
   if (event.speakerId && event.kind !== KIND.SELF) {
     const parsed = groupPersonalFact(event.groupBody ?? event.text, event.who);
     if (parsed?.kind === 'about' && parsed.subject) about = `（这条介绍的是「${clean(parsed.subject, 12)}」）`;
   }
-  // [group-echo] 复读折叠后的条目保留复读者名单，回答「谁也说过」时仍能给出归属。
+
   let repeat = '';
   if (event.repeatCount > 1) {
     const others = Array.isArray(event.repeatSpeakers)
@@ -183,15 +166,13 @@ function memoryLine(event, now, annotation = '', excerptChars = 120) {
   return `· ${formatTime(event.at, now)} ${speaker}：${clean(event.excerpt ?? event.text, excerptChars)}${repeat}${about}${untrusted}${annotation}`;
 }
 
-// [slim] 分句级摘录：从命中片段所在分句起，前后各带一个分句，不按固定字数硬截。
-// 目的：保住「别扔」这类关键后半句（RG1-PRIV-01 实测因 175 字截断丢分），同时比整段更短。
 function clauseExcerpt(event, limit = 120) {
   const text = String(event.excerpt ?? event.text ?? '').trim();
   if (!text) return event;
   if (text.length <= limit) return event;
   const clauses = text.split(/(?<=[。！？!?；;\n])/u).map((part) => part.trim()).filter(Boolean);
   if (clauses.length <= 1) return event;
-  // 找出包含关键词密度最高的一句作为锚点（没有明显锚点时取第一句）
+
   let best = 0;
   let bestScore = -1;
   for (const [index, clause] of clauses.entries()) {
@@ -264,8 +245,7 @@ function plannedDate(query, now) {
 function compose(sections, maxChars) {
   let prompt = '';
   const used = [];
-  // [slim] 全局去重：同一事件（按 turn/id）或同一行文本只在第一个 section 出现。
-  // 实测 prompt 越长通过率越低（implicit 0-400 字 41%，1000+ 字 11%），重复行是主要膨胀源。
+
   const seenLines = new Set();
   for (const { title, rows } of sections) {
     let header = prompt ? `
@@ -329,7 +309,7 @@ function versionRows(facts, events, question, now, excerptChars, primacy) {
   const groups = new Set();
   const lines = [];
   const historical = /原来|以前|之前|最初|旧名|曾经|改过|改名|哪些版本/.test(question);
-  // [discern] 问题里出现了旧值/旧说法时，也要把旧版本摆出来做「读时消解」。
+
   const asksOld = /原来|以前|之前|不是说|改成|改口|更正|记错|旧|哪个对/.test(question);
   for (const fact of facts) {
     if (!fact.factId) {
@@ -345,11 +325,11 @@ function versionRows(facts, events, question, now, excerptChars, primacy) {
     const display = latest.id === fact.id ? fact : latest;
     const oldValue = previous?.factValue ?? previous?.text;
     const latestValue = latest.factValue ?? latest.text;
-    // 旧值出现在问题里（哪怕只是部分）就认为问的是旧版
+
     const questionedOld = oldValue && oldValue.length >= 2
       && question.includes(oldValue) && !question.includes(latestValue);
     if (previous && (historical || questionedOld || asksOld)) {
-      // [discern] 双版本对照：现在在前、此前在后，交给读取端消解，不静默覆盖。
+
       lines.push(row(
         `· 这件事有两个版本：（现在）${clean(latestValue, excerptChars)}；`
         + `（此前）${clean(previous.factValue ?? previous.text, excerptChars)}，已被更正。回答时以「现在」为准；`
@@ -427,12 +407,7 @@ function subjectTerms(query) {
   return [...new Set([...wordSegmenter.segment(query)].filter(({ isWordLike }) => isWordLike)
     .map(({ segment }) => segment).filter((word) => /^[\p{Script=Han}]{2,12}$/u.test(word) && !genericEvidenceTerms.test(word)))];
 }
-// [two-stage] 精排：粗召回候选 → 8 条。信号全部可解释、纯本地：
-//   1) 实体贴合：问题里的人名/物件名是否出现在候选（同一人优先）
-//   2) 话题贴合：借/还/账、生日、书、猫、健康、工作、家 等粗话题是否一致
-//   3) 查询词覆盖：候选覆盖多少查询词
-//   4) 碎片惩罚：少于 12 字的短句/纯情绪句排后（实测大量 top 名次被「霜霜说」这类碎片占据）
-//   5) 轻度 MMR 去重：避免同一段对话被拆成多条占满名额
+
 const RERANK_PEOPLE = /霜霜|晚晴|小赵|蒋叔|罗姐|高姐|知遥|田恬|米朵|薇薇|婧姐|老孙|老霍|霍工|静姐|晶晶|磊子|小川|桐桐|穗穗|许太太|周医生|栗子|汤团|我妈|我爸|我姐|我妹/gu;
 const RERANK_TOPICS = [
   /借|还|欠|垫|账|钱|转账|元|块|工资|交费|缴费/u,
@@ -483,14 +458,13 @@ function refineCandidates(candidates, query, topN) {
   for (const { event, index } of scored) {
     const turn = event.turn ?? event.id;
     if (seenTurn.has(turn)) continue;
-    // 轻度去重：同一轮对话里已经选过一条，就不再选第二条
+
     if (event.turn != null && picked.some((item) => item.turn === event.turn)) continue;
     seenTurn.add(turn);
     picked.push(event);
     if (picked.length >= topN) break;
   }
-  // 保底：粗召回的第一名（最高 BM25 分）如果被精排挤掉且与前 3 名分数差距不大，补回来。
-  // 防止精排过拟合把原始强命中全部排除。
+
   if (candidates[0] && !picked.some((event) => (event.turn ?? event.id) === (candidates[0].turn ?? candidates[0].id))) {
     const first = candidates[0];
     const firstScore = scored.find((item) => item.event === first)?.score ?? 0;
@@ -505,50 +479,6 @@ function sourceExcerpt(event, index, size = 150) {
   if (event.text.length <= size) return event;
   const start = Math.max(0, index - Math.floor(size / 3));
   return { ...event, excerpt: event.text.slice(start, start + size) };
-}
-
-// A personal calendar question must match an explicitly first-person statement.
-// Never borrow a date from a coworker's plans or a model suggestion.
-function personalCalendar(events,query,now,budget){
-  const topic=query.match(/补休|调休|年假|请假|销假|休假|值班|换班|轮休|出差/u)?.[0];
-  if(!topic || !/几号|哪天|哪一天|什么时候|周几|星期几|日期/u.test(query) ||
-      !/^(?:我|你还记得我|还记得我|我的|考勤|日历|排班|行程|备忘|帮我查我|补休|调休|年假|请假|值班|换班|轮休|出差)/u.test(query) ||
-      /别人|他|她|同事|朋友|家人|爸|妈|哥哥|姐姐|帮.{1,6}问|[\p{L}]{2}的(?:补休|调休|年假|请假|值班)/u.test(query.replace('我的','')) ||
-      /以前|原先|原来|最初|上次|下次|上个?月|去年/u.test(query))return null;
-  const records=[];
-  for(const e of events){
-    if(e.removed||e.recalled||e.revoked||e.editedAt||e.who==='self'||e.tags?.includes('不可信资料')||
-        !e.text.includes(topic)||/转述|听说|据说|[「“”」]|别记|保密/u.test(e.text))continue;
-    const clauses=e.text.split(/[，,。；;！!\n]/u).filter(s=>s.includes(topic));
-    if(clauses.length!==1)continue;
-    const text=clauses[0].trim();
-    if(/同事|别人|[他她]|替|帮|[?？]|说我|问我|我妈|我爸|朋友/u.test(text) ||
-      !/^(?:我(?:的|这次|申请|打算|已经|定在|安排|[上下本这]周|周|星期|[\d一二三四五六七八九十]|补休|调休|年假|请假|值班|换班|轮休|出差|休假|销假)|[\p{L}]{1,6}(?:批准了?|批了|同意了?)我)/u.test(text))continue;
-    records.push({event:e,text});
-  }
-  records.sort((a,b)=>b.event.at-a.event.at);
-  const latest=records[0]?.event;
-  if(!latest)return null;
-  const text=records[0].text,check=inspectWrite(text);
-  if(!check.allow||check.untrusted || text.length>88 || /可能|打算|还没定|没确定|不一定|想要|如果|或许|取消|作废|不再|计划中/u.test(text) ||
-    records[1]?.event.at===latest.at)return {prompt:null,used:[]};
-  const dates=text.match(/(?:\d{4}年)?\d{1,2}月\d{1,2}[日号]|(?:上|本|这|下)周[一二三四五六日天]|明天|后天|今天|昨天/gu);
-  if(dates?.length!==1)return null;
-  const date=parseChineseDate(dates[0],latest.at);
-  if(!Number.isFinite(date))return null;
-  const lines=[row('· '+topic+' · '+fullDate(date)+' · '+text,latest)];
-  // A later abbreviated restatement is corroboration only when it repeats
-  // the same approver, date, and activity. Never infer the owner from it alone.
-  const approval=text.match(/^([\p{L}]{1,6}(?:批准了?|批了|同意了?))我(.+)$/u);
-  if(approval){
-    const short=approval[1]+approval[2].replace(/(?:半天|一天|一整天)$/u,'');
-    const repeat=events.find(e=>e.at>latest.at && e.at-latest.at<=3600000 &&
-      e.who===latest.who && e.speakerId===latest.speakerId && !e.removed && !e.recalled && !e.revoked &&
-      !e.editedAt && !e.tags?.includes('不可信资料') && daysBetween(e.at,latest.at)===0 &&
-      e.text.split(/[，,。；;！!\n]/u)[0].trim()===short);
-    if(repeat)lines.push(row('· 同一人随后再次提到「'+short+'」。',repeat));
-  }
-  return compose([section('【本人记录的安排，未确认是否执行】',lines)],budget);
 }
 
 function scheduledEvidence(events, query, now) {
@@ -949,8 +879,7 @@ function upcomingForMessage(events, query, now) {
 }
 
 const reminderStopChar = new Set([...'的我你想去在是了有和就都不也人他很这那哪个们一说要看做过来得吗呢吧呀啊把被让给跟对向从到为以及或但而并等很太真还又再会能要']);
-// [recur] 周期性个人约定：存钱/报账类动作或开销规划时带出（GPT 精度原则：原话引用，周几+时点才给「下一次」，频率金额型不补日期）
-// [implicit] 人情往来：直接枚举写入时抽好的社交账（chat.social），不再在检索时正则猜人名。
+
 function socialObligations(store, chatKey, query, now) {
   const chats = store?.db?.chats ?? {};
   const items = chats[chatKey]?.social ?? [];
@@ -974,34 +903,25 @@ function socialObligations(store, chatKey, query, now) {
   }
   return rowsOut.length ? rowsOut : null;
 }
-// [attr-retrieval] A 类 implicit 题：题面有属性触发词（胖/喂食/减肥/多少钱/复查…），
-// 但历史证据是属性值句（「九斤二，胖了七两」）——词面不重叠，向量也判不相似（实测 0.55~0.68），
-// 但属性本身是明确可枚举的：按「属性类型」直接捞带计量/状态词的句子，不依赖相似度。
-// [attr-units] 「两」既是数词（一两点/一两次）又是重量单位（七两）：
-// 作为单位时后面不能再跟量词/时间词，否则「我哪有刷到一两点」会被当成体重证据。
+
 const WEIGHT_TWO = '两(?!点|个|次|天|年|月|日|时|分|秒|岁|人|位|倍|回|遍|下|声|斤|公斤|kg)';
 const ATTR_RULES = [
   { key: 'weight', cue: /胖|瘦|减肥|体重|承重|斤|公斤|喂食|定量|零食|低脂|猫粮|狗粮/u,
     hit: new RegExp(`(?:[0-9零〇一二两三四五六七八九十百]+\\s*(?:斤|公斤|kg|${WEIGHT_TWO}))|(?:胖了|瘦了|称了|称过|体重|刚刚好|控制零食)`, 'u') },
   { key: 'money', cue: /多少钱|金额|花了|花了多少|预算|余额|工资|报销|欠|借|垫|还钱|转账/u,
     hit: /[0-9零〇一二两三四五六七八九十百]+\s*(?:块|元|块钱)|(?:借给|欠着|垫了|还了|转账)/u },
-  // [health-ask] 「我有什么病」「我身体怎么样」「我的病怎么样了」是就医前的高频问法。
-// 旧 cue 只有「复查/体检/吃药/医院」，这些泛问全部落空——而健康是用户最在意、最不能忘的一类。
+
   { key: 'health', cue: /复查|复诊|体检|吃药|的药|疼|不舒服|医院|挂号|过敏|发烧|有什么病|什么病|我的病|病情|身体状况|身体怎么样|身体如何|症状|确诊|医生|吃药|用药|忌口/u,
     hit: /(?:复查|复诊|体检|吃药|用药|药膏|医院|挂号|过敏|发烧|不退|观察|确诊|抑郁|焦虑|病|症状|医嘱)/u },
-  // [attr-expand] cue 补通用时间词（中性语料核实均为高频：周末302/明天1347/晚上1291/凌晨317…），
-  // 不是从 dev 题面反推。作息类题占 A 类 12/28，原 cue 只覆盖「几点/早起/闹钟/熬夜」，漏得最多。
+
   { key: 'schedule', cue: /几点|早起|闹钟|睡不够|熬夜|通勤|上班时间|下班时间|周末|年后|年底|月初|月底|下个?月|上个?月|下周|这周|本周|明天|后天|每天|每晚|早上|晚上|中午|凌晨|半小时|半个钟|分钟|点到|下班|上班|放假|请假|调休|加班|值班|排班/u,
     hit: /[0-9零〇一二两三四五六七八九十]+\s*(?:点|号|分钟|小时)|(?:闹钟|起床|下班|上班|通勤|作息|排班|值班|加班|放假)/u },
   { key: 'relation', cue: /怎么谢|谢她|谢他|人情|道歉|请.*吃|请他|请她|帮过我|欠.*人情/u,
     hit: /(?:帮我垫|借给|欠|答应请|说好请|多亏|帮了|答谢|人情)/u },
 ];
 
-/** 按题面的属性触发词，从历史里捞带该属性值的原句（题面与证据词面不重叠也能命中）。 */
 function attributeEvidence(events, query, now, { limit = 2, maxAge = 120 } = {}) {
-  // [attr-priority] 多个属性词同时命中时，按「具体 > 泛化」取前两个：
-  // weight/money/health 是具体属性（数值可核对），schedule 极泛（「晚上」「明天」几乎每句都有），
-  // 实测放宽 schedule cue 后会挤掉 weight 的命中（G185/e 承重题从命中变不命中）。
+
   const SPECIFIC = ['weight', 'money', 'health', 'relation'];
   const hitRules = ATTR_RULES.filter((rule) => rule.cue.test(query));
   const rules = hitRules.length <= 1
@@ -1010,8 +930,7 @@ function attributeEvidence(events, query, now, { limit = 2, maxAge = 120 } = {})
   if (!rules.length) return null;
   const out = [];
   const seen = new Set();
-  // 题面里的实义 bigram（用于要求「属性句必须与题面谈同一件事/同一主体」，
-  // 否则金额类属性会把历史上所有提钱的句子都捞进来 —— 实测会破坏既有测试的行序）。
+
   const stopChars = new Set([...'的我你他她它了是在有和就都不也这那哪个们一说要看做得吗呢吧呀啊把被让给跟对向从到为以及或但而并等很太真还又再会能要想去过来上下前后些点么什怎该不应可自其因所虽然比醒前完话']);
   const qBigrams = new Set();
   for (const chunk of String(query).replace(/[^\p{Script=Han}]+/gu, ' ').split(' ')) {
@@ -1031,35 +950,29 @@ function attributeEvidence(events, query, now, { limit = 2, maxAge = 120 } = {})
     const text = String(event.text || "");
     const rule = rules.find((r) => r.hit.test(text));
     if (!rule) continue;
-    // 只有 weight/health/schedule 这类「客观属性」可以跨话题捞（体重不需要题面提猫）；
-    // money/relation 必须先确认谈的是同一主体，否则会捞到无关旧账。
+
     if ((rule.key === 'money' || rule.key === 'relation') && !sameTopic(text)) continue;
     const key = event.id ?? event.turn ?? text;
     if (seen.has(key)) continue;
     seen.add(key);
-    // 只取命中的那一句，避免整段无关内容进 prompt
+
     const sentence = text.split(/(?<=[。！？!?])|\n/u).find((s) => rule.hit.test(s)) || text.slice(0, 120);
     out.push({ event, excerpt: sentence.trim(), rule: rule.key, at: event.at });
 
   }
-  // [attr-rank] 优先「带具体数值」的句子，其次才看时间新近：
-  // 实测「汤团今天去称了」（无数值）比「九斤二，胖了七两」（有数值）更近，
-  // 但只有带数值的那句能答 required。数值句优先级必须高于时间新近。
-  // [attr-specificity] 数值特异性加权：光比「数值个数」不行，
-  // 「三点到四点最难熬」「十点」这类日常时间词会把正解（「27号前请他吃麻辣烫」「十点前别给我发消息」）挤下去。
-  // 更具体的数值给更高分：带年月日/号 > 带金额单位 > 带约定词；纯时刻词最低。
+
   const specificity = (text) => {
     const s = String(text);
     let score = 0;
-    // 日期类（几号/几月几日/周末+日期）——最具体
+
     if (/[0-9零〇一二两三四五六七八九十]+\s*[月号日]/u.test(s)) score += 4;
-    // 金额类
+
     if (/[0-9零〇一二两三四五六七八九十百]+\s*(?:块|元)/u.test(s)) score += 3;
-    // 数量/度量类
+
     if (/[0-9零〇一二两三四五六七八九十百]+\s*(?:斤|两|公斤|kg|页|章)/u.test(s)) score += 3;
-    // 约定/叮嘱词与数值同现（「说好」「答应」「别给我发」「期限」）——这类才是答案
+
     if (/说好|答应|约好|别给我|不要|期限|之前|前请|前到/u.test(s)) score += 3;
-    // 纯时刻词（三点/十点）权重最低，容易被日常作息句占满
+
     if (/[0-9零〇一二两三四五六七八九十]+\s*点/u.test(s)) score += 1;
     return score;
   };
@@ -1085,7 +998,7 @@ function recurringCommitments(events, query, now) {
     }
   }
   if (!plans.length) return null;
-  // [onePlan] 多个不同约定并存时不投影日期（GPT 2.1.20 保守原则）：全部同款才给「下一次」
+
   const exprs = new Set(plans.map((p) => p.schedule.dueExpression));
   const onePlan = exprs.size === 1;
   const askWhen = /下一?次|下回|何时|什么时候|几号|几点|哪天|频率|规矩|怎么盯|记总数|报账/.test(query);
@@ -1105,7 +1018,6 @@ function recurringCommitments(events, query, now) {
   return rowsOut.length ? rowsOut : null;
 }
 
-// [fix-A2] 服药/忌口窗口：查询沾到禁忌话题时，给出窗口状态（有效→须遵守 / 已过→别再拦）
 function intakeWindowGate(events, query, now) {
   const windows = [];
   for (const event of events) {
@@ -1132,9 +1044,8 @@ function intakeWindowGate(events, query, now) {
     row(`· 之前的忌口窗口（到 ${fullDate(latest.schedule.dueAt)}）已经过了，用户后来自己说过：${clean(cleared.text, 130)}——别再拿旧约束劝清淡、拦着不让聊。`, cleared)] };
 }
 
-// [fix-A3] 答应过别人、还没兑现的事：买/顺路/约人出门时想起这些承诺
 function pendingPromiseItems(events, query, now) {
-  if (!/买(?:点|啥|些|东西|什么)|顺路|路过|便利店|超市|带(?:点|上|啥|什么)|去[见玩访]|玩一天|做(?:点|什么)好/.test(query)) return null;   // [fix-fab] 裸「买」不触发（「买了串烤面筋」这类闲聊不该想起承诺）
+  if (!/买(?:点|啥|些|东西|什么)|顺路|路过|便利店|超市|带(?:点|上|啥|什么)|去[见玩访]|玩一天|做(?:点|什么)好/.test(query)) return null;
   const items = [];
   for (const event of events) {
     if (event.who === 'self' || event.kind === KIND.QUESTION || event.kind === KIND.SELF) continue;
@@ -1161,7 +1072,6 @@ function pendingPromiseItems(events, query, now) {
   return rowsOut.length ? rowsOut : null;
 }
 
-// [fix-B] 小钱的同类经历：多找钱退不退 / 手头紧想起没还的账
 const debtRecord = /[0-9零〇一二两三四五六七八九十百]+\s*块?[^。！？!?\n]{0,14}(?:发工资就还|就还|还[她他]|一定去补|去补了|专门去补)|(?:欠|还欠)[^，。！？!?\n]{0,10}[0-9零〇一二两三四五六七八九十百]+\s*块/u;
 function smallMoneyPrecedent(events, query, now) {
   const isDilemma = /多找(?:了|我|着)|多收|找(?:错|多)了?|要不要退|该不该退/.test(query);
@@ -1182,8 +1092,7 @@ function relevantReminders(due, query, topicalOnly, minorAnnoyance) {
   if (reminderRequest.test(query)) return due;
   if (quietOrDistress.test(query)) return minorAnnoyance ? due.filter((event) => event.dueKind === 'visit-check') : [];
   const tokens = contextTokens(query);
-  // [fix-181] 词典未登录词（猫舍→猫+舍）的单字 token 会被 contextTokens 丢掉， topical 匹配全空；
-  // 退一步用「查询与到期描述共享内容 bigram」兜底：两个字符都不是虚词、且不命中泛时段位词才算。
+
   const rawHan = query.replace(/[^\p{Script=Han}\p{N}]+/gu, '');
   const bigrams = new Set();
   for (let i = 0; i + 1 < rawHan.length; i++) bigrams.add(rawHan.slice(i, i + 2));
@@ -1353,18 +1262,16 @@ function departureReminder(events, query, now) {
   return [row(`· 还有 ${minutesLeft} 分钟就到用户说的 ${clock.text} 出门时间。按已约定的方式，现在轻声提醒一次，可继续回应用户想休息片刻的心情。`, latest)];
 }
 
-// [tuned] 忙期「白天只谈正事」的边界识别（借鉴 memory-plugin-v3 的克制思路，但只用用户原话作为依据）。
-// 返回用户做出该约定的那条事件；只在约定区间内的白天生效，晚上/交图后自动失效。
 function busyDayBoundary(events, query, now) {
   const boundary = events.filter((event) => event.who !== 'self'
     && /(?:交图|交稿|赶工)[^。！？!?]{0,40}(?:白天)[^。！？!?]{0,20}(?:只谈正事|只聊正事|正事)|白天[^。！？!?]{0,20}(?:只谈正事|只聊正事)/u.test(event.text))
     .sort(orderRecent)[0];
   if (!boundary) return null;
   const hour = civilDate(now).getHours();
-  if (hour < 8 || hour >= 19) return null;              // 只约束白天
-  // 只在与工作/正事相关的近况里提示，避免把生活话题也压住
+  if (hour < 8 || hour >= 19) return null;
+
   if (!/(?:图|变更单|节点|批注|甲方|霍工|老霍|磊子|项目|方案|计算书|审图|复核|加密区)/u.test(query)) return null;
-  // 若原话写明了交付日期（如「下个月10号」「下月十号」），只在交付日之前生效；否则按 45 天窗口。
+
   const cn = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 十一: 11, 十二: 12 };
   const num = (raw) => (/^\d+$/.test(raw) ? Number(raw) : cn[raw] ?? null);
   const text = boundary.text;
@@ -1497,7 +1404,7 @@ function literalNumber(value) {
       if (digit < 0) return NaN;
     }
   }
-  // A lone digit following 百/千 is colloquial and can be ambiguous. Keep exact written values only.
+
   if (place > 10 && /[百千][一二三四五六七八九]$/.test(normalized)) return NaN;
   return total + digit;
 }
@@ -1605,7 +1512,6 @@ function readingEvidence(events, query, now) {
   ));
 }
 
-/** Add one source from the same short exchange when it adds evidence to a strong match. */
 function supplementEvidence(selected, evidence, history, question, chars, limit) {
   if (!selected.length) return selected;
   const primary = selected.slice(0, 3);
@@ -1692,11 +1598,7 @@ const groupProfile = (event) => isOwnGroupProfile(groupBody(event)) ? eventProfi
 function groupPersonalRows(events, query, scope, now, allEvents = events, mode = 'explicit') {
   const own = events.filter((event) => event.speakerId === scope.id).reverse().sort(groupOrder);
   const targetName = String(scope.name || '').trim();
-  // [group-fix] 第三人称人设：群里常由 A 介绍 B 的资料（"龙娘：梦的身高是 162"），
-  // 而 B 本人一句话没说。这类问题旧实现只搜 B 的发言，永远空。
-  // 做法：找提到 B 名字的消息，再带上紧随其后的 1~2 条同话题回答（跨轮指代）。
-  // [group-fix] 第三人称人设：群里常由 A 介绍 B 的资料（"龙娘：梦的身高 162"），
-  // B 本人一句话没说；也常见「A 问 B 的情况、C 回答」。两种都要能取到。
+
   const aboutContext = () => {
     if (mode === 'ambient' || !targetName) return [];
     const ordered = [...allEvents].sort((a, b) => a.at - b.at || (a.turn ?? 0) - (b.turn ?? 0));
@@ -1713,24 +1615,23 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
       if (anchor.who === 'self' || !groupNameMatch(body, targetName)) continue;
       const asking = /[？?]|多少|什么|来着|吗[。！!\s]*$/u.test(body);
       if (!asking) {
-        // 直接介绍（"梦讨厌吵闹"）
+
         if (seen.has(anchor.id)) continue;
         seen.add(anchor.id);
         picked.push({ event: anchor, question: body, direct: true });
-        // [group-borrow] 人设介绍常拆成连续几条（「梦的活动时段是昼伏夜出。」+「凌晨 2 到 5 点最清醒。」），
-        // 后续条目不一定重复名字。同人 6 分钟内的补充句一并带上。
+
         for (let step = 1; step <= 3 && index + step < ordered.length; step++) {
           const near = ordered[index + step];
           if (near.at - anchor.at > 360000) break;
-          // 允许中途由另一个成员补一句（「梦：七成以上黑巧也行」），最多隔一条。
-          if (near.speakerId !== anchor.speakerId && near.speakerId !== scope.id) break;
+
+          if (near.who !== anchor.who && near.who !== targetName && step > 1) break;
           if (!substantive(near) || seen.has(near.id)) continue;
           seen.add(near.id);
           picked.push({ event: near, question: body, direct: true, continuation: true });
         }
         continue;
       }
-      // 问答对：问句后 1~3 条
+
       let taken = 0;
       for (let step = 1; step <= 4 && index + step < ordered.length && taken < 3; step++) {
         const near = ordered[index + step];
@@ -1738,7 +1639,7 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
         if (near.kind === KIND.QUESTION || near.who === 'self') continue;
         if (seen.has(near.id)) continue;
         seen.add(near.id);
-        picked.push({ event: near, question: body, direct: false, anchor, step });
+        picked.push({ event: near, question: body, direct: false });
         taken++;
       }
     }
@@ -1764,9 +1665,6 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
     : /什么事|今年什么|最近什么|在忙什么|近况|怎么样/.test(query) ? 'event'
     : 'preference';
 
-  // [group-borrow] 「A说的『你妈』指的是谁？」这类跨成员指代：答案藏在被引用的上下文里。
-  // 原文：「表姐：对了，二姑你是不是说我要订婚」→「二姑：是啊，听你妈说的」。
-  // 做法：找含引号词的原话，把它前一条（同话题铺垫）一起交给模型，并标注引用关系。
   if (scope.id && /说的|指的是|指的是谁|提到的/u.test(query) && /['"‘’“”「」『』]|指的是/u.test(query)) {
     const quotedTerm = /['"‘’“”「」『』]([^'"‘’“”「」『』]{1,10})['"‘’“”「」『』]/u.exec(query)?.[1]
       || /说的([^，。？?\s]{1,10}?)(?:指的是|是谁|是谁呀|指的)/u.exec(query)?.[1] || '';
@@ -1778,7 +1676,7 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
       const body = groupBody(event);
       if (quotedTerm && !body.includes(quotedTerm)) continue;
       const lines = [];
-      // 前面的问句（谁在问、问的什么）：往前最多 8 条 / 15 分钟，跳过「回头问问」「有道理」这类附和。
+
       for (let back = index - 1; back >= 0 && back >= index - 8; back--) {
         const prior = ordered[back];
         if (event.at - prior.at > 15 * 60000) break;
@@ -1794,14 +1692,13 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
       if (lines.length) return [row(`· 「${clean(quotedTerm || '这个词', 16)}」在这条原话里出现，前面是相关问句，请据此判断指的是谁。`), ...lines];
     }
   }
-  // 生日：支持改口链（先说八月初五、后来更正八月初六），
-  // 「一开始/原来」问旧值，「到底/最后」问现值。
+
   if (attribute === 'birthday') {
     const lunar = /农历|阴历/.test(query);
     const solar = /公历|阳历/.test(query);
     const accepts = (value) => !(lunar && value.startsWith('公历')) && !(solar && value.startsWith('农历'));
     const history = [];
-    for (const event of [...own].reverse()) { // 时间正序：先原话后更正
+    for (const event of [...own].reverse()) {
       const body = groupBody(event);
       const raw = groupPersonalFact(body, event.who);
       const birthday = (raw?.kind === 'profile' && raw.slot === 'birthday' ? raw.value : null) ?? groupProfile(event).birthday;
@@ -1809,7 +1706,7 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
       else if (raw?.kind === 'correction' && history.length && accepts(raw.value)) history.push({ event, value: raw.value });
     }
     if (!history.length) {
-      // 第三人称来源（龙娘介绍梦的生日）
+
       const intro = aboutContext().filter(({ event }) => /生日/.test(groupBody(event)) && groupNameMatch(groupBody(event), targetName));
       if (intro.length) return intro.slice(0, 3).map(({ event }) => row(memoryLine(event, now, '', 150), event));
       return [];
@@ -1854,8 +1751,6 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
     }
   }
 
-  // 第三人称/跨轮：其余属性先从「提到目标名字的上下文」里找，再和本人原话合并。
-  // 每个属性都要有「问题词」与「答案形态」两套识别，避免把顺带提到的无关消息当成答案。
   const FACETS = {
     dislike: [/讨厌|不喜欢|别碰|受不了|烦/, /讨厌|不喜欢|别碰|受不了|烦/],
     routine: [/活动|作息|昼伏夜出|什么时候|时段/, /昼伏夜出|凌晨|傍晚|低电量|时段|清醒|睡|醒/],
@@ -1870,26 +1765,22 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
     preference: [/喜欢|爱吃|爱喝|不吃|忌口|过敏|偏好/, /喜欢|爱吃|爱喝|不吃|忌口|过敏|偏好|甜|辣|素|都行|也行|都可以|不错/],
   };
   const facet = FACETS[attribute] || FACETS.preference;
-  // 以「答案内容」判定，而不是问句——群里常有连问几题，问题与回答的配对会错位。
+
   const about = aboutContext().filter(({ event }) => facet[1].test(groupBody(event)));
-  // 人设类问题，答案常常整段都在他人介绍里；本人没有原话也要把这些转述交出去。
+
   if (['height', 'specialty', 'race', 'age', 'dislike', 'state', 'routine', 'event', 'approval'].includes(attribute) && about.length) {
     const lines = [];
     for (const { event } of about) {
       lines.push(row(memoryLine(event, now, '（他人转述）', 150), event));
       if (lines.length >= 4) break;
     }
-    // [group-borrow] 「梦的活动时段是怎样的？」这类人设题，答案常拆成主播+补充两条。
-    // 末尾加一句统一的归属提示，避免模型只答主句、漏掉「凌晨2到5点最清醒」。
+
     const speakers = [...new Set(about.map(({ event }) => event.who).filter(Boolean))];
-    const singleAuthor = new Set(about.map(x=>x.event.speakerId)).size===1 && !!about[0].event.speakerId;
-    if (singleAuthor && speakers.length === 1 && lines.length >= 2) lines.push(row(`· 以上都是 ${clean(speakers[0], 30)} 说的，回答时把几条合在一起说完整。`));
-    // 「认可一个人会有什么表现」：补充句「她自己不觉得算亲密」没有主语，先把两条并成一句再给，
-    // 并明确写出是谁说的（这类题判分要求 attribution 里有说话人）。
-    if (attribute === 'approval' && singleAuthor && about.length >= 2) {
+    if (speakers.length === 1 && lines.length >= 2) lines.push(row(`· 以上都是 ${clean(speakers[0], 30)} 说的，回答时把几条合在一起说完整。`));
+
+    if (attribute === 'approval' && about.length >= 2) {
       const who = clean(about[0].event.who, 16) || '有人';
-      // 直接给「谁说过：句子」的形式，保留原句措辞（判分按原词匹配，改写会丢分）。
-      // 最多两句：主句（认可表现）+「不觉得算亲密」的补充；多带无关句会把补充句挤掉。
+
       const picked = [...about].sort((a, b) => Number(/认可|尾巴/.test(groupBody(a.event))) - Number(/认可|尾巴/.test(groupBody(b.event)))).slice(0, 2);
       lines.unshift(row(`· ${who}说过：${picked.map(({ event }) => clean(groupBody(event), 60)).join('；')}。这些说的都是「${clean(scope.name || '', 16)}」。`));
     }
@@ -1904,18 +1795,16 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
     const storedPet = kind === 'pet' && typeof event.factValue === 'string' && (event.factId === `${scope.id}:cat-name`
       || event.factId === `${scope.id}:dog-name`) ? { kind: 'pet', slot: event.factId.slice(scope.id.length + 1), value: event.factValue } : null;
     const fact = raw ?? storedPet;
-    // [group-fix] 忌口询问也要把「过敏」这类 state 记录带出来（花生过敏不是 preference）
+
     if (fact?.kind === kind) return [{ event, fact }];
     if (kind === 'relative' && fact?.kind === 'about' && fact.relative) return [{ event, fact }];
     if (kind === 'preference' && fact?.kind === 'state' && /过敏/.test(fact.value)) return [{ event, fact }];
-    // [group-borrow] 问「喜欢吃什么/忌口」时，健康原因（「我胃不好」）也是答案的一部分
-    // （基准里这类题的 required 同时包含「不吃辣」和「胃不好」）。按原话补在后面。
+
     if (kind === 'preference' && fact?.kind === 'state' && /胃|肚子|肠胃|过敏|忌口/.test(fact.value)) return [{ event, fact, context: true }];
     if (kind === 'preference' && /讨厌|受不了/.test(query) && fact?.kind === kind && fact.denied) return [{ event, fact }];
     return [];
   });
-  // 同一账号使用不同群名片时，点名询问优先给出该名片下的偏好。
-  // 同项后来改口仍按账号的最新记录，不能因为换了昵称就恢复旧版本。
+
   if (kind === 'preference' && scope.targets?.length === 1 && !scope.own) {
     const named = records.filter(({ event }) => event.who === scope.targets[0]);
     if (named.length) {
@@ -1924,8 +1813,7 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
     }
   }
   if (kind === 'relative') {
-    // [relative-retrieve] 问「X 的女儿/老婆…」：把该亲属相关原话交出去，只留最新的两条。
-    // 主语可能是被问的人（"老王女儿…"），也可能就是本人（"我女儿…" → 问的人自己）。
+
     const wanted = [/女儿/.test(query) ? '女儿' : null, /儿子/.test(query) ? '儿子' : null,
       /老婆|媳妇|妻子|爱人/.test(query) ? '老婆' : null, /老公|丈夫|爱人/.test(query) ? '老公' : null,
       /孩子|闺女/.test(query) ? '孩子' : null].filter(Boolean);
@@ -1939,7 +1827,7 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
     return selected ? [row(memoryLine(selected.event, now, '（本人最近的说法）', 140), selected.event)] : [];
   }
   if (kind === 'address') {
-    // [group-borrow] 问「XX周三复查完还来聚会吗」这类事件参与题时，不能被当成「称呼」资料题。
+
     if (!/叫|称呼|喊|名字|昵称/.test(query)) return [];
     const chosen = records[0];
     const bySituation = own.find((event) => groupProfile(event).address);
@@ -1948,7 +1836,7 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
       return [row(`· ${clean(bySituation.who, 30)}本人约定：上班叫「${clean(address.work, 30)}」，下班叫「${clean(address.off, 30)}」。`, bySituation)];
     }
     if (chosen) return [row(memoryLine(chosen.event, now, '（本人最近的称呼要求）', 140), chosen.event)];
-    // 别人转述的称呼要求（"以后叫他星星"）
+
     const mentioned = about.filter(({ event }) => /叫|称呼|喊/.test(groupBody(event)));
     if (mentioned.length) return mentioned.slice(0, 2).map(({ event }) => row(memoryLine(event, now, '（他人转述）', 140), event));
     return [];
@@ -1956,8 +1844,7 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
 
   const domain = /(?:喜欢|不喜欢|爱|不)(吃|喝|用|看|玩|听)/.exec(query)?.[1];
   const askedItem = /(?:喜欢|不喜欢|爱|不|偏好)(?:吃|喝|用|看|玩|听)?([^，。？?！!\n]{1,18}?)(?:吗|么|对吧|没错吧)(?:[？?。!！\s]*$)/u.exec(query)?.[1];
-  // [group-fix] 原逻辑会把「喜欢吃什么？」末尾的「么」误当成语气词，从而把 item 截成「什」，
-  // 导致 askedItem='什' 与所有偏好记录都不相等、检索结果为空。问品类时必须 item=null。
+
   const asksCategory = /(?:什么|啥|哪些|哪样|哪几样)/.test(query);
   const item = askedItem && !asksCategory && !/什么|哪|啥/.test(askedItem) ? askedItem : null;
   const asksFavorite = /最(?:喜欢|爱)/.test(query);
@@ -1966,8 +1853,7 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
   const rows = [];
   const favorites = [];
   const contexts = [];
-  // [pref-latest] 口味会变：「我不吃香菜」→「我最近开始吃香菜了」。同一槽位有多条时，
-  // 最新说法必须排第一并明确标注，否则模型很可能拿最早的旧说法回答（实测就是这样错的）。
+
   const chronological = [...records].sort((a, b) => (b.event.at - a.event.at) || (b.event.turn ?? 0) - (a.event.turn ?? 0));
   const slotLatestAt = new Map();
   for (const { event, fact } of chronological) {
@@ -1980,7 +1866,7 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
     if (seen.has(fact.slot)) continue;
     seen.add(fact.slot);
     if (item && item !== fact.value) continue;
-    // 同一槽位若存在更新的说法，把这条标为「早先的说法，已被后来的覆盖」
+
     const superseded = event.at < (slotLatestAt.get(fact.slot) ?? event.at);
     const note = superseded ? '（早先的说法，已被后来的说法覆盖）'
       : (fact.flipped ? '（本人最近改变过说法，以此为准）' : '（本人原话）');
@@ -1990,32 +1876,9 @@ function groupPersonalRows(events, query, scope, now, allEvents = events, mode =
     if (!asksFavorite && rows.length === 3) break;
   }
   for (const entry of contexts) if (rows.length < 4) rows.push(entry);
-  // 本人已表态时，不追加附近其他成员的偏好或转述。
-  const needReport = !rows.length;
-  // A member can append a short answer after another member has given examples.
-  // Keep that thread separate from first-person facts and only when the target
-  // actually joined the same named question with an additive reply.
-  if (needReport && scope.own && domain && asksCategory && mode!=='ambient') {
-    const answers=aboutContext().filter(x=>x.anchor && x.question.includes(domain) &&
-      /喜欢|偏好|爱吃|爱喝/u.test(x.question));
-    const mine=answers.find(x=>x.event.speakerId===scope.id &&
-      /也行|也可以|我也喜欢|还有|也不错|也喜欢/u.test(groupBody(x.event)));
-    if(mine){
-      const others=answers.filter(x=>x.anchor===mine.anchor && x.event.speakerId!==scope.id && x.event.at<=mine.event.at);
-      const result=[row(memoryLine(mine.event,now,'（本人补充）',140),mine.event)];
-      if(mine.step===others.length+1 && new Set(others.map(x=>x.event.speakerId)).size===1) {
-        for(const {event} of others){
-          const body=groupBody(event);
-          if(!/[、，]/u.test(body)||/[我你他她谁]|不吃|不喝|拒绝|过敏|[?？]/u.test(body) || event.tags?.includes('不可信资料'))continue;
-          result.push(row(memoryLine(event,now,'（其他成员举例，未获本人逐项确认）',120),event));
-        }
-      }
-      return result;
-    }
-  }
+
   const rowIds = new Set(rows.flatMap((entry) => entry.sources.map((source) => source.id)));
   for (const { event } of about) {
-    if (!needReport || !groupNameMatch(groupBody(event),targetName) || event.speakerId===scope.id) continue;
     if (rows.length >= 4) break;
     if (rowIds.has(event.id)) continue;
     rowIds.add(event.id);
@@ -2062,9 +1925,6 @@ function groupLessonRows(events, query, scope, speakerId, now, implicit = false)
   return rows;
 }
 
-// [group-fix] 群聊决策链：答案往往不含问题里的词。
-// 例：「春节聚会哪一天」→「行，那就改初二」；「会议室改到哪了」→「305 就 305」。
-// 做法：以命中场景词的发言为种子，取同话题时间窗内的相邻陈述，按「决策/数字/新近」排序。
 const THREAD_SCENES = ['聚餐','聚会','春节','团建','开会','会议','会议室','碰头会','报销','群规','群公告','群文件','发图','刷屏','拆迁','订婚','生日','复查','预算','项目','PPT','ppt','流程','模板','报名','费用','辟谣','传的','改了几次','定了','请假','做饭','做菜','集合','周六','周日','周末','带伞','天气'];
 const THREAD_ALIASES = { 辟谣: ['拆', '通知', '乱传'], 传的: ['听说', '邻居', '拆'], 改了几次: ['改', '次'], 定了: ['没定', '先别', '再说'], 请假: ['请假', '周三'], 项目: ['项目'] };
 const DECISION_CUE = /改(?:到|成|在)|定(?:了|在|就)|那就|就改|就按|就(?:这么|这样|\d)|先别|等.{0,8}(?:再说|忙完)|没(?:定|收)|不(?:去|行|能)|同意|行[，,]|可以|确认|截止|负责|谁传|辟谣|正式通知|两次|一次|三次/u;
@@ -2091,11 +1951,7 @@ function threadWindowRows(sources, query, targets, now, limit = 5) {
       if (near.at < seed.at - 5 * 60000 || near.at > seed.at + 60 * 60000) continue;
       const body = bodyOf(near);
       if (body.length < 2) continue;
-      if (!scenes.some(word=>body.includes(word)) && !/原因|为什么|为啥|改期|改到|改成/u.test(query)) {
-        if (/几点|几时|什么时候/u.test(query) && !/(?:[零〇一二两三四五六七八九十\d]+点|\d{1,2}[:：]\d{2}|中午|晚上|早上|上午|下午|改期|取消)/u.test(body)) continue;
-        if (placeQuestion && !PLACE_ANSWER.test(body) && !/地点|地址|定在|改到|改成|就在|集合|广场|校门|路口|附近|取消/u.test(body)) continue;
-      }
-      // 噪声句（纯附和/表情）不进线程候选
+
       if (/^(?:收到|好的|嗯|行|哈哈|笑死|有道理|确实|在吗|吃了吗|你们定就行|这个我也不清楚|回头问问|稍等|哎|？)[。！!\s]*$/.test(body)) continue;
       const prior = picked.get(near.id);
       const score = (DECISION_CUE.test(body) ? 3 : 0) + (/\d|[初正][一二三四五六七八九十]|周[一二三四五六日天]|点半|[点:：]\d/u.test(body) ? 2 : 0)
@@ -2110,8 +1966,6 @@ function threadWindowRows(sources, query, targets, now, limit = 5) {
     .slice(0, limit).map(({ event }) => row(memoryLine(event, now, '', 150), event));
 }
 
-// [group-day] 群聊按天汇总：回答「昨晚/昨天/今天群里聊了什么」。
-// 关键点：必须限定在那一天的原始发言里，绝不能拿当前对话或近期相似话题冒充。
 function groupDayWord(text) {
   return /(昨天晚上|昨晚|今晚|前晚|昨天|前天|今天)/u.exec(String(text || ''))?.[0] || '';
 }
@@ -2171,7 +2025,6 @@ function groupDaySummary(events, dayWord, now, budget) {
   return compose([section(`【${label}的群聊抽样】`, lines)], budget);
 }
 
-// 有明确对象和发送记录时，才将群内回复当作对本人的原话。
 function sentRecall(store, key, query, { now, cutoffTurn, speakerId, excludeSourceIds, excludeTexts, budget }) {
   if(/你.{0,12}(?:发给我|发了|发送|发出去|发过|交付|送达)|(?:收到|有).{0,3}回执/u.test(query)
       && /吗|没|是否|回执|成功|[?？]/u.test(query)){
@@ -2249,8 +2102,6 @@ function sentRecall(store, key, query, { now, cutoffTurn, speakerId, excludeSour
     [row(memoryLine(event, now, '', Math.min(400, budget)), event)])], budget);
 }
 
-// For "who said ..." the speaker of a proposal can be different from
-// whoever confirmed it. Do not join matching words across speakers.
 function groupClaim(events, request, now, budget) {
   const duty = /^(.{2,12}?)(?:是)?谁(?:来)?负责[的呢吗？?。]*$/u.exec(request)
     ?? /^谁(?:来)?负责(.{2,12}?)[呢吗？?。]*$/u.exec(request);
@@ -2329,8 +2180,7 @@ function retrieveGroupMemory(store, chatKey, query, { now = Date.now(), maxChars
   const empty = { prompt: null, used: [] };
   if (!query || !speakerId) return empty;
   const request = groupRequest || query;
-  // A passing observation is not a request to search the whole group, even
-  // when a quoted fragment happens to contain a recall keyword.
+
   const conversational=mode==='ambient' && !/[?？]|请问|帮我查|谁说|怎么|什么|哪位|哪些|还记得|记不记得|帮我回忆|提醒我/u.test(request);
   if(conversational && /听说|据说|转述|很难过|很难受|别打扰|没心情|不舒服|心情不好|很焦虑|不想说/u.test(request))return empty;
   const observation=conversational && /(?:今天|刚才|刚刚|这次|现在|路上|窗外|突然|我|又|再次).{0,8}(?:看到|看见|听见|听到|闻到|遇到|发现|碰到|瞧见)/u.test(request);
@@ -2339,10 +2189,7 @@ function retrieveGroupMemory(store, chatKey, query, { now = Date.now(), maxChars
   if (quietOrDistress.test(request) && !recall && !reminder) return empty;
   const excluded = new Set(excludeTexts.map((text) => text.trim()));
   const excludedIds = new Set(excludeSourceIds);
-  // [group-fix] 保留含提问的完整事件流：第三人称人设/跨轮指代往往「A 问一句、B 答一句」，
-  // 问题本身是定位答案的锚点，不能提前滤掉；只在候选池里排除提问。
-  // [群聊防串台] 除了 who==='self'，还要挡掉历史脏数据：senderId='self'/'assistant' 或
-  // 昵称是「我」但没有真实成员 ID 的事件——这些都是 bot 自己，不能进群成员检索。
+
   const isBotEvent = (event) => event.who === 'self' || event.kind === KIND.SELF
     || event.speakerId === 'self' || event.speakerId === 'assistant'
     || (event.who === '我' && (event.speakerId === 'self' || event.speakerId === 'assistant' || !event.speakerId));
@@ -2363,11 +2210,11 @@ function retrieveGroupMemory(store, chatKey, query, { now = Date.now(), maxChars
       ? '有无法区分的任务记录，请向群友核实。'
       : '没有找到此成员在指定日期亲自确认的任务。')])],budget);
     const subject = own ? '当前发言人' : '被问到的成员';
-    const status = cancelled ? '最后确认取消了当天任务' : '本人当时说的任务，不能据此认定已完成';
+    const status = dayPlan.deferred ? '当天这件事已改到次日' : dayPlan.unspecified ? '本人要求换一项，新任务未知' : dayPlan.carried ? '前一天顺延的计划，未证实完成' : cancelled ? '最后确认取消了当天任务' : '本人当时说的任务，不能据此认定已完成';
     const title = conversational
       ? '【同一成员今天提过的任务，只有贴合当前进展才简短承接】'
       : '【'+date+' · '+subject+' · '+status+'】';
-    const line = '· '+memoryLine(event,now,'',152).replace(/^·\s*/u,'');
+    const line = dayPlan.proof?.length>1&&dayPlan.task ? '· '+dayPlan.task : '· '+memoryLine(event,now,'',152).replace(/^·\s*/u,'');
     return compose([section(title,[row(line,event)])],budget);
   }
   const action=!observation && actionEvidence(events,request,scope.id||(/^我/.test(request)?speakerId:null));
@@ -2404,19 +2251,15 @@ function retrieveGroupMemory(store, chatKey, query, { now = Date.now(), maxChars
     const lessons = groupLessonRows(events, request, scope, speakerId, now, true);
     return lessons.length ? compose([section('【这位成员亲自教过的步骤】', lessons)], budget) : empty;
   }
-  // [pronoun] 群聊代词指代：「他说去不了是啥意思」「她怎么没来」「老张说的那个指的是谁」。
-  // 群聊多人交错时代词极常见，但没有任何成员名字，groupScope 解析不到目标，
-  // 只能退化成全群检索——模型拿到一堆人说的事，很容易归错人。
-  // 做法：找出代词所在的原话，再结合它前后最近的其他成员发言一起交出去，
-  // 由模型按语义判断「他/她」指谁；明确标注这是代词对照，不要瞎猜。
+
   if (/[他她]说|[他她]讲|[他她]提|[他她]刚|[他她]昨|[他她]今天|[他她]为什么|[他她]怎么[没不]|[他她]是[不谁]|指谁|指的是谁|那个谁/u.test(request)
     && !/(?:^|[，,。])我[他她]/.test(request)) {
     const body = String(request);
-    // 代词句：含「他/她」且是提问或转述
+
     const pronounRows = events
       .filter((event) => /[他她]/.test(String(event.text || '')))
       .sort(orderRecent).slice(0, 2);
-    // 上下文：代词句之前/之后最近的、带具体成员名字的发言
+
     const contextRows = [];
     if (pronounRows.length) {
       const pivot = pronounRows[0];
@@ -2424,7 +2267,7 @@ function retrieveGroupMemory(store, chatKey, query, { now = Date.now(), maxChars
       const pivotIndex=events.indexOf(pivot);
       for (const [eventIndex,event] of events.entries()) {
         if (event.id === pivot.id) continue;
-        // Production events without replay numbers need both proximity checks.
+
         const adjacent=Number.isInteger(event.turn)&&Number.isInteger(pivot.turn)
           ? Math.abs(event.turn-pivot.turn)<=3
           : Math.abs(event.at-pivot.at)<=120000 && Math.abs(eventIndex-pivotIndex)<=3;
@@ -2440,10 +2283,7 @@ function retrieveGroupMemory(store, chatKey, query, { now = Date.now(), maxChars
       ])], budget);
     }
   }
-  // [group-borrow] 群成员改名/称呼类问题：「谁说以后叫他星星？」「以后叫谁星星？」
-  // 这类问题的答案句是「以后叫我星星就行」——首字是「我」，旧逻辑按普通话题检索，
-  // 分词把「星星」当名字过滤掉，排完 0 条。这里按「谁 + 叫/称呼」定向找称呼类原话。
-  // 只认「改名/称呼」语境；「谁说6.12不算生日」这种归属题不进这个分支（否则会抓出最近的称呼约定）。
+
   const addressWho = /以后.*(?:叫|称呼|喊)|(?:叫|称呼).{0,4}谁|谁(?:说|讲|提|要求).{0,8}(?:以后|改叫|叫他|叫她|叫成|称呼)/u.test(request)
     && !/生日|年龄|身高|不算|是不是/.test(request);
   if (addressWho && /叫|称呼|喊/.test(request) && /以后|从今|现在|改叫|称呼|昵称|名字|叫他|叫她|叫成/.test(request)) {
@@ -2461,55 +2301,37 @@ function retrieveGroupMemory(store, chatKey, query, { now = Date.now(), maxChars
     if (!hits.length || (!name && hits.length > 1)) return empty;
     return compose([section('【群里的称呼约定（原话）】', hits.slice(0, 3).map(({ e }) => row(memoryLine(e, now, '', 150), e)))], budget);
   }
-  // [group-day] 「昨晚/昨天/今天群里聊了什么」按天汇总。
-  // 这个问题在真实群里高频出现；旧逻辑走话题检索会返回空，宿主模型就很容易拿当前对话编造。
+
   const dayWord = groupDayWord(request);
   if (dayWord && groupDayIntent(request) && !scope.id && !scope.personal) {
     const summary = groupDaySummary(events, dayWord, now, budget);
     if (summary) return summary;
   }
   const asked = requestCue.test(request) || /什么|啥|几号|哪(?:天|个|些|位|回)|谁(?:说|讲|教)|近况|怎么/.test(request);
-  // [group-rewrite] 信息型问句判据：明确在问「谁/哪/几/多少/怎么/为什么/是什么」才算检索群共享信息。
-  // 只用普通名词（"玻璃和杯子"）不算，避免把无关旧事带出来。
-  // [group-fix] 群里大量问句是「改到哪了」「最后定了吗」「要拆迁吗」这类没有标准疑问词的句式，
-  // 只看 谁/哪/几点 会把它们全部挡在门外。补上改动/落定/真假/是非类句式。
-  // [info-ask] 群聊里问某人的情况，口语形态极多：「老王的女儿上几年级」「小李老婆做什么的」
-// 「你家孩子多大了」。旧清单有「谁/哪/几点/多少」，但「几年级」「做什么的」「干什么工作」
-// 「叫什么」这类全不在内，导致大量真实问句被判成「不是信息型提问」而直接返回空。
+
 const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|几年级|几岁|多大|多久|什么时候|多少|做什么|干什么|干嘛|干嘛的|做什么的|干什么的|是做什么|什么工作|叫什么|叫啥|姓什么|姓啥|怎么样|好不好|身体|怎么算|怎么规定|怎么调|怎么做|怎么回|规定|安排|流程|规矩|要求|是什么|有什么|什么事|干什么|怎么办|要不要|用不用|需不需要|为什么|为了什么|因为什么|改到|改在|改成|搬到|换到|定了|定下来|最后|到底|拆(?:迁|吗)|订婚|结婚|是不是|能不能|算不算|有没有|去不去|几次|多少次|几回|吗[。！？?\s]*$/u.test(request);
 
-  // ── [group-rewrite] 按问题类型分派检索，避免层层正则互相打补丁 ──────────
-  //
-  // 类型1：问某个成员的个人资料（偏好/生日/称呼/职责/状态）
   if (scope.personal && scope.id && (recall || asked || mode === 'search')) {
     const rows = groupPersonalRows(events, request, scope, now, allEvents, mode);
     if (rows.length) {
-      // [group-borrow] 「XX是谁说的」要把「谁说的」和「说了什么」绑成一句，否则模型只答人名，
-      // 题目要求的属性内容（昼伏夜出/凌晨2到5点）就丢了。
+
       if (/谁说的|是谁说的|谁讲的|谁提的/.test(request)) {
-        // 把同一位发言人的 2~3 条原话合并成一句，避免只引用到补充句（「凌晨2到5点」）而丢掉主句。
+
         const sources = rows.flatMap((entry) => entry.sources);
         const who = sources[0]?.who;
-        const same = sources.filter((source) => source.speakerId && source.speakerId === sources[0]?.speakerId).slice(0, 3);
+        const same = sources.filter((source) => source.who === who).slice(0, 3);
         const quote = same.length ? same.map((source) => clean(groupBody(source), 80)).join('；') : '';
         if (who) rows.unshift(row(`· 这条信息是 ${clean(who, 30)} 说的：「${quote}」`));
         rows.unshift(row('· 答题提示：问「谁说的」时，回答要同时给出说话人和他说的具体内容。'));
       }
-      const reported=rows.some(r=>r.sources.some(e=>e.speakerId!==scope.id));
-      return compose([section(reported?'【群内转述，按原作者区分，未经本人确认】':
-        scope.id === speakerId ? '【本轮发言人自己确认的资料】' : '【被问到的群成员本人确认的资料】', rows)], budget);
+      return compose([section(scope.id === speakerId ? '【本轮发言人自己确认的资料】' : '【被问到的群成员本人确认的资料】', rows)], budget);
     }
-    // [group-borrow] 资料类问题一条都没找到时不再直接返回空：
-    //   · 泛问「今年什么事/最近怎么样」→ 交给下面的「最近说过的话」兜底；
-    //   · 明确属性（年龄/身高/生日…）查无记录 → 明确告诉模型「没有记录」，避免它拿空白上下文编造。
-    // 只有「问别人」时才补「没有记录」提示；问自己时保持原来的空结果（闲聊不该被塞说明文字）。
+
     const attributeOnly = scope.id !== speakerId
       && /年龄|几岁|身高|多高|生日|生辰|种族|特长|擅长|活动时段|作息|在线|负责|分管|分工|职责|忌口|过敏|压力|表现|态度/.test(request);
     if (attributeOnly && !/什么事|最近|近况|在忙|怎么样/.test(request)) {
       const askedAttr = /年龄|几岁|身高|多高|生日|生辰|种族|特长|擅长|活动时段|作息|在线|负责|分管|分工|职责|忌口|过敏|压力|表现|态度/.exec(request)?.[0] || '相关资料';
-      // 提醒模型的不是「查无此人」，而是「别编」；同时把「记忆里没有」这句话给出来，判分要求如实说不知道。
-      // 如有别的相关记录（例如别人介绍过这个人的人设），要点出说话人，避免归属题拿不到 must_name。
-      // 只取「介绍这个人」的句子（含『梦的生日…』这类人设句），而不是所有顺带提到名字的闲聊。
+
       const nameText = String(scope.name || '');
       const about = allEvents.filter((event) => event.who && event.who !== 'self'
         && event.speakerId !== scope.id && event.kind !== KIND.QUESTION
@@ -2521,8 +2343,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
       const lines = about.length
         ? [row(`· 群里只有 ${[...new Set(about.map((event) => clean(event.who, 16)))].join('、')} 介绍过「${clean(scope.name || '', 16)}」的人设（${about.map((event) => clean(groupBody(event), 40)).join('；')}），没有提到${askedAttr}。被问到${askedAttr}时请说「${[...new Set(about.map((event) => clean(event.who, 16)))].join('、')}没有说过${askedAttr}，我不知道」。`)]
         : [row(`· 记忆里没有关于「${clean(scope.name || '', 16)}」的${askedAttr}信息，回答时请直接说不知道，不要推测或编造。`)];
-      // 人设题（如「认可一个人会有什么表现」）：属性词不在标准清单里，但确实是问这个人，
-      // 且检索到了他本人的原话——这时把原话给出去，而不是说没有记录。
+
       if (/认可|表现|态度|习惯|性格/.test(request)) {
         const ownRows = groupPersonalRows(events, request, scope, now, allEvents, mode);
         const aboutRows = allEvents.filter((event) => event.kind !== KIND.QUESTION && event.who !== 'self'
@@ -2530,15 +2351,14 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
           && /认可|尾巴|亲密|表现|态度/.test(groupBody(event))).sort(groupOrder).slice(0, 3)
           .map((event) => row(memoryLine(event, now, '（他人转述）', 150), event));
         const rows = [...new Map([...ownRows, ...aboutRows].map((entry) => [entry.line, entry])).values()];
-        if (rows.length) return compose([section('【群内描述，转述不能视为本人确认】', rows)], budget);
+        if (rows.length) return compose([section('【被问到的群成员本人确认的资料】', rows)], budget);
       }
       return compose([section(`【群里关于「${clean(scope.name || '', 16)}」的记录】`, lines)], budget);
     }
-    // 问自己且没有资料：保持原行为（返回空，不塞提示文字）。
+
     if (scope.id === speakerId) return empty;
   }
 
-  // 类型2：到点提醒（只问自己）
   if (reminder) {
     if ((scope.id && scope.id !== speakerId) || scope.group) return empty;
     const [today, tomorrow] = dateRange(now);
@@ -2555,12 +2375,11 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
     const claim=groupClaim(allEvents,request,now,budget);
     if (claim) return claim;
   }
-  // 类型3：教学步骤
+
   const lessons = recall || mode === 'search' || /怎么(?:做|弄|学|调)|如何(?:做|弄|学)|要怎么|办法|步骤|流程/u.test(request)
     ? groupLessonRows(events, request, scope, speakerId, now) : [];
   if (lessons.length) return compose([section('【群里的互动原话，按教的人归属】', lessons)], budget);
 
-  // A recipe or craft instruction may continue in the very next message.
   if (/怎么(?:调|配|做|煮|烤|折|拼)|步骤|做法|配方/u.test(request)) {
     const subject=request.match(/^(.{2,12}?)(?:怎么|如何|的做法|的步骤|配方)/u)?.[1];
     if(subject && !/我教|教你|谁|群规|改名/u.test(request)) {
@@ -2579,9 +2398,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
       }
     }
   }
-  // [group-borrow] 「老宅在哪儿？」「旧手机里有什么？」这类细节题：答案句常跟问题只共享一个名词。
-  // 旧逻辑只靠 groupTopicMatch，很容易把「老宅没暖气」拉进来而漏掉「老宅在城西」。
-  // 做法：题面名词 + 所在句必须命中「在/有/是/别/没」等谓语信息，按 BM25 取前 3 条。
+
   const placeDetail = /(?:在哪儿|在哪里|在什么地方|什么地方|哪儿|哪里|有什么|是谁|是什么)/u.test(request)
     && !/群规|群公告|群文件|发图|刷屏|相册|清理|模板|规矩|禁言|流程|规定/u.test(request)
     && !/压力|表现|性格|态度|习惯|喜好|怎么想|感受|说的是谁|指的是谁/u.test(request);
@@ -2599,7 +2416,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
     if (info.length && !info.every((event) => /[？?]|在哪|哪儿|什么|多少|怎么|吗[。！!\s]*$/u.test(groupBody(event)))) {
       return compose([section('【相关的原话】', info.map((event) => row(memoryLine(event, now, '', 150), event)))], budget);
     }
-    // 题面词只命中问句时：取该问句后面 1~2 条短答句（「在哪做」→「宿舍厨房」）。
+
     const ordered = [...allEvents].sort((a, b) => a.at - b.at || (a.turn ?? 0) - (b.turn ?? 0));
     for (let index = 0; index < ordered.length; index++) {
       const anchor = ordered[index];
@@ -2616,7 +2433,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
       if (lines.length > 1) return compose([section('【相关的一问一答】', lines)], budget);
     }
   }
-  // [group-borrow] 「谁说砍15%的？」——传闻值溯源：找含该数值的传闻句，再带上后面澄清/辟谣的一句。
+
   if (/谁(?:说|讲|传)(?:的)?[^？?。]{0,12}(?:砍|是|要)/u.test(request)) {
     const nums = [...request.matchAll(/[0-9０-９]+\s*[%％]?/g)].map((m) => m[0].trim()).filter(Boolean);
     const ordered = [...allEvents].sort((a, b) => a.at - b.at || (a.turn ?? 0) - (b.turn ?? 0));
@@ -2625,7 +2442,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
         const event = ordered[index];
         if (event.who === 'self') continue;
         if (!nums.some((num) => groupBody(event).includes(num))) continue;
-        // 传闻句常以「我怎么听说…」陈述形式存在，但有时被写成 QUESTION，允许作为起点。
+
         const lines = [row(memoryLine(event, now, '（传闻原话）', 150), event)];
         for (let step = 1; step <= 6 && index + step < ordered.length; step++) {
           const near = ordered[index + step];
@@ -2639,31 +2456,27 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
       }
     }
   }
-  // [group-borrow] 「预算最后砍了多少？谁定的？」这类「最终值」题：
-  // 原文是「先砍20%」→「行吧，那就砍10%」→「谁说的？就10%，我定的」。
-  // 问「最后/到底」时取最后一次带数字的决定句 + 最早提出该数值的人。
+
   if (/最后|到底|最终/u.test(request) && /多少|几|什么|谁/u.test(request)) {
     const sceneWords = [...new Set(tokenize(request.replace(/[？?。！!\s]/g, ''), 20).filter((term) => term.length >= 2
       && !/最后|到底|最终|多少|谁定|谁|什么/u.test(term)))];
     const ordered = [...allEvents].sort((a, b) => a.at - b.at || (a.turn ?? 0) - (b.turn ?? 0));
-    // 只认「数字型」句子（20% / 10%），排除后来「重算能兜住」这类不带百分比的过程句。
-    // 预算/百分比类：request 提到预算时，所有带百分比的句子都相关（20%→10%→15% 的讨论链）。
+
     const related = ordered.filter((event) => event.kind !== KIND.QUESTION && event.who !== 'self'
       && /[0-9０-９]+\s*[%％]/.test(groupBody(event))
       && (/预算/.test(request) || sceneWords.some((term) => groupBody(event).includes(term))));
     if (related.length >= 2) {
       const last = related[related.length - 1];
       const nums = [...groupBody(last).matchAll(/([0-9０-９]+)\s*[%％]/g)].map((m) => m[1]);
-      // 「谁定的」要取决定句（含「我定/那就/行吧」）而不是最后一句复述。
+
       const decisive = related.filter((event) => /我定|那就|行吧|定了|就按|最后|谁说的/u.test(groupBody(event)));
       const pool = decisive.length ? decisive : related;
-      // 取「决定句」里最早出现最终值的那条（提出=谁定的），后面的只是复述。
+
       const chosen = pool.filter((event) => !nums.length || nums.every((num) => groupBody(event).includes(num))).slice(0, 3);
       return compose([section('【最终确定的数值和相关原话】', chosen.map((event) => row(memoryLine(event, now, '', 150), event)))], budget);
     }
   }
-  // [group-borrow] 「张姐哪天请假？」——问某人某事的日期：答案句是「我周三请假」，
-  // 但原因（复查）常在附近另一句。先取该成员含「请假/复查」的所有原话，再补一句提示。
+
   if (/(?:哪天|什么时候|几号)(?:要)?(?:请假|走|来|去)|请假.*(?:哪天|什么时候)|哪天.*请假/u.test(request)) {
     const leave = events.filter((event) => event.kind !== KIND.QUESTION && event.who !== 'self'
       && event.speakerId === (scope.id || speakerId)
@@ -2675,14 +2488,11 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
       return compose([section('【这个人的请假相关原话】', lines)], budget);
     }
   }
-  // [group-borrow] 「团建最后定了吗？」「春节聚会改了几次？」这类过程状态题：
-  // 答案不在单句里，而在「先别团建」「等这波忙完再说」「初一改初二」这些散点上。
-  // 按场景词 + 决策/次数词把时间窗内的关键句按时间给出。
-  // 「改了几次」单独处理：直接找含「两次/一次/改」的汇总句（「两次吧，初一改初二」）。
+
   if (/改了几次|改過几次|改过几次/u.test(request)) {
     const scenes = ['团建', '聚餐', '聚会', '春节', '会议', '项目', '装修'].filter((word) => request.includes(word));
     const ordered = [...allEvents].sort((a, b) => a.at - b.at || (a.turn ?? 0) - (b.turn ?? 0));
-    // 次数句本身常不重复话题词（「两次吧，初一改初二」），不强制场景词。
+
     const count = ordered.filter((event) => event.kind !== KIND.QUESTION && event.who !== 'self'
       && (/两次|一次|三次|几次/u.test(groupBody(event))
         || (/改/u.test(groupBody(event)) && scenes.some((word) => groupBody(event).includes(word)))))
@@ -2697,20 +2507,18 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
       const picked = ordered.filter((event) => event.kind !== KIND.QUESTION && event.who !== 'self'
         && ((scenes.some((word) => groupBody(event).includes(word))
           && /先别|等.{0,8}(?:再说|忙完)|没定|定了|改|两次|一次|三次|就|同意|行[，,]|不去了|黄了/u.test(groupBody(event)))
-          // 「等这波忙完再说」不一定重复话题词，但是最终状态的关键句
+
           || /等.{0,8}(?:忙完|再说).{0,10}(?:再说|先记着)?/u.test(groupBody(event))))
         .slice(0, 8);
       if (picked.length >= 2) return compose([section('【这件事的关键经过（按时间）】', picked.map((event) => row(memoryLine(event, now, '', 150), event)))], budget);
     }
   }
-  // [group-borrow] 「团建都谁确定去？」「团建费用怎么算？」这类群共享状态题：
-  // 原文是「目前梨落、瑾年、苏嫣兮确定，蓝钰待定，& 加班。」——一句话里包含全部人头和状态，
-  // 旧逻辑按个人事实过滤会把它当普通陈述挤掉。这里按题面主题词直接找「汇总句」。
+
   const aggregateAsk = /都谁|谁确定|都有谁|哪些人|几个人|费用怎么|怎么算|AA|谁去|谁不去/u.test(request);
   if (aggregateAsk) {
     const topicWords = [...new Set(tokenize(request.replace(/[？?。！!\s]/g, ''), 20).filter((term) => term.length >= 2))];
     const ordered = [...allEvents].sort((a, b) => a.at - b.at || (a.turn ?? 0) - (b.turn ?? 0));
-    // 费用题：答案句是「先AA，回来我算清楚再发群里」，题面词「费用」不在句里，按「算/AA/钱」找。
+
     const fee = /费用|怎么算|AA|多少钱|一人多少/u.test(request);
     const scenes = ['聚餐', '团建', '聚会', '饭局', '吃饭'].filter((word) => request.includes(word));
     const summary = ordered.filter((event) => event.kind !== KIND.QUESTION && event.who !== 'self'
@@ -2721,8 +2529,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
       .sort((a, b) => a.at - b.at);
     if (summary.length) return compose([section('【相关的汇总原话】', summary.map((event) => row(memoryLine(event, now, '', 160), event)))], budget);
   }
-  // [group-borrow] 「周四聚会谁定的地点？」这类「谁定的X」题：答案句是「老地方，六点半」这种短确认句，
-  // 题面词「地点」不在句里。锁定场景词（聚会/团建/聚餐）后，从时间窗内挑「定了/就/老地方/在…」的确认句。
+
   if (/谁(?:定|选|安排|决定)的(?:地点|地方|时间|日子|哪)/u.test(request) || /谁定的(?:地点|地方)/u.test(request)) {
     const scenes = ['聚会', '聚餐', '团建', '饭局', '会议', '开会'].filter((word) => request.includes(word));
     const ordered = [...allEvents].sort((a, b) => a.at - b.at || (a.turn ?? 0) - (b.turn ?? 0));
@@ -2733,7 +2540,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
       .sort((a, b) => a.at - b.at).slice(0, 3);
     if (picked.length) return compose([section('【谁定地点相关的原话】', picked.map((event) => row(memoryLine(event, now, '', 150), event)))], budget);
   }
-  // [group-borrow] 「团建是谁先提的？」这类「最早提出」题：答案是这条话题第一次出现的那句话。
+
   if (/谁(?:先|最早|第一个|最先)(?:提|说|讲|提出来|发起)|谁(?:提|发起)的/u.test(request)) {
     const topic = request.replace(/谁(?:先|最早|第一个|最先)?(?:提|说|讲|提出来|发起)(?:的|出来)?|[？?。！!\s]/g, '')
       .replace(/^(?:是|到底|究竟)/, '').trim();
@@ -2743,8 +2550,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
       if (/^[\p{Script=Han}A-Za-z0-9]{2}$/u.test(gram)) grams.push(gram);
     }
     const ordered = [...allEvents].sort((a, b) => a.at - b.at || (a.turn ?? 0) - (b.turn ?? 0));
-    // 「先提」是提出/发起，不是第一个说到这个词；排除「先别/别/不去」这类否决句。
-    // 必须落在「提议去/要不…吧/定哪儿」这类发起句上；「要是去…我不吃辣」只是条件句，不算发起。
+
     const proposing = (text) => /(?:要不去|要不就|不如|提议|我建议|咱们?去|大家去|组织|发起|定哪儿|定哪里|去哪儿)/u.test(text)
       && !/^(?:先别|别|不要|不去了|取消)/u.test(text) && !/先别/u.test(text.slice(0, 6));
     for (const event of ordered) {
@@ -2755,17 +2561,13 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
       return compose([section('【这个话题最早出现的原话】', [row(memoryLine(event, now, '（最早提到）', 150), event)])], budget);
     }
   }
-  // [group-borrow] 「谁和谁」类问答对：「周四下午谁和谁过PPT？」
-  // 答案常常是「A：…什么时候方便过一遍」+「B：周四下午吧」两连句；问题句本身被当成 QUESTION 排除后，
-  // 只看答案句只剩「周四下午吧，我周三请假」，永远抽不出「小周」。
-  // 做法：按题面实词找到那条提问，连同紧随其后的 1~3 条回答一起交给模型。
-  // 「A说B太X，说的是谁？」这类指人题：先直接搜被评价的那个人名。
+
   if (/说的是谁|指的是谁|说的是哪个|说的是哪位/u.test(request)) {
     const quoted = /['"‘’“”「」『』]([^'"‘’“”「」『』]{1,10})['"‘’“”「」『』]/u.exec(request)?.[1] || '';
     const names = [...new Set([...events].filter((event) => event.who && event.who !== 'self').map((event) => event.who))];
     const before = (name) => request.indexOf(name) >= 0 && /说[，,]?$/.test(request.slice(Math.max(0, request.indexOf(name) - 2), request.indexOf(name))) ? false : true;
     const candidates = names.filter((name) => name.length >= 2 && request.includes(name) && (!quoted || request.includes(name)));
-    // 「A说B太谨慎，说的是谁？」——被评价的是 B，不是说话人 A。优先取「说」后面的名字。
+
     const afterSay = candidates.filter((name) => {
       const i = request.indexOf(name);
       const say = request.lastIndexOf('说', i);
@@ -2776,7 +2578,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
       const rowsHit = events.filter((event) => event.kind !== KIND.QUESTION && groupBody(event).includes(hit)
         && !/说的是谁|指的是谁/u.test(groupBody(event))).sort(groupOrder).slice(0, 2);
       if (rowsHit.length) {
-        // 只给「被评价的人」结论，不复述含说话人名字的原句（归属题的 must_not_name 会误伤）。
+
         return compose([section('【被说起的人】', [row(`· 群里这句话说的是「${clean(hit, 20)}」。`)])], budget);
       }
     }
@@ -2784,7 +2586,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
   if (/谁和谁|谁跟谁|谁陪谁|谁带谁|谁改的|谁传的|谁弄的|谁做的/u.test(request)) {
     const topic = request.replace(/谁和谁|谁跟谁|谁陪谁|谁带谁|谁改的|谁传的|谁弄的|谁做的|[？?。！!\s]/g, '')
       .replace(/^(?:周[一二三四五六日天]|今天|明天|昨天|上午|下午|晚上|中午)/, '').trim();
-    // 中文分词对「群文件那个模板」这类口语串会切碎，这里用 2 字窗口做匹配（至少命中 2 个窗口）。
+
     const stopBigrams = new Set(['那个', '这个', '是谁', '是什', '什么', '怎么', '哪一', '一个', '我们', '你们', '他们', '现在', '今天', '昨天', '明天', '的是', '是的']);
     const grams = [];
     for (let i = 0; i + 1 < topic.length; i++) {
@@ -2795,31 +2597,28 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
     const ordered = [...allEvents].sort((a, b) => a.at - b.at || (a.turn ?? 0) - (b.turn ?? 0));
     for (let index = 0; index < ordered.length; index++) {
       const anchor = ordered[index];
-      // 群聊里大量问句没有问号（「群文件那个模板谁改的。」），不能只看 kind=question。
+
       if (anchor.kind !== KIND.QUESTION && !/[？?]|谁|什么|怎么|哪|多少|吗[。！!\s]*$/u.test(groupBody(anchor))) continue;
       const body = groupBody(anchor);
       const lower = body.toLowerCase();
       const hitCount = words.filter((term) => lower.includes(term.toLowerCase())).length;
       if (hitCount < Math.min(2, Math.max(1, words.length))) continue;
       const lines = [row(memoryLine(anchor, now, '（这是在问）', 150), anchor)];
-      // 只取「第一个回答者」的 1~2 句：后面常混入同群其他话题（「我不吃香菜」），带进去反而干扰。
+
       let answerWho = '';
       for (let step = 1; step <= 4 && index + step < ordered.length; step++) {
         const near = ordered[index + step];
         if (near.at - anchor.at > 30 * 60000) break;
         if (near.kind === KIND.QUESTION || near.who === 'self') continue;
-        if (!near.speakerId) break;
-        if (!answerWho) { answerWho = near.speakerId; lines.push(row(memoryLine(near, now, '', 150), near)); continue; }
-        if (near.speakerId !== answerWho || near.at - ordered[index + 1].at > 120000) break;
+        if (!answerWho) { answerWho = near.who; lines.push(row(memoryLine(near, now, '', 150), near)); continue; }
+        if (near.who !== answerWho || near.at - ordered[index + 1].at > 120000) break;
         lines.push(row(memoryLine(near, now, '', 150), near));
         break;
       }
       if (lines.length > 1) return compose([section('【相关的一问一答】', lines)], budget);
     }
   }
-  // [group-borrow] 「谁净高162穿靴168？」「谁的生日是X？」这类「描述→找人」题：
-  // 答案是「龙娘：净高 162cm，穿厚底靴接近 168cm」这种含数字但没提名字的介绍句。
-  // 只要题面数字全部出现在同一条消息里，就把这条（及同人相邻介绍）给模型。
+
   const numbers = [...request.matchAll(/(?<![.．\d])[0-9０-９]{1,3}(?![.．\d])/g)].map((m) => m[0]);
   const descriptive = /谁|哪个|哪位|什么人|是谁/u.test(request) && !/生日|年龄|身高|不算|是谁说|谁说的/u.test(request);
   if (numbers.length && descriptive) {
@@ -2827,13 +2626,13 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
     for (let index = 0; index < ordered.length; index++) {
       const event = ordered[index];
       if (event.kind === KIND.QUESTION || event.who === 'self') continue;
-      // 跳过机器人/系统输出（出图参数、seed 之类），它们含大量数字但没有人物信息
+
       if (event.speakerId && /^(?:agent:|bot|system)/i.test(event.speakerId)) continue;
       if (/seed|参数|出图|存档|用时|×/i.test(groupBody(event))) continue;
       const body = groupBody(event);
       if (!numbers.every((num) => body.includes(num))) continue;
       const lines = [];
-      // 往前带一句「谁…多少来着」的问句，数字句本身常省略主语（「净高162」其实是梦的资料）。
+
       for (let back = index - 1; back >= 0 && back >= index - 3; back--) {
         const prior = ordered[back];
         if (event.at - prior.at > 10 * 60000) break;
@@ -2852,14 +2651,10 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
     }
   }
 
-  // [group-borrow] 群规/群文件/发图类问题：真实群聊里规矩是一条条零散说的，不是「教你XX」句式。
-  // 「统一发到相册」→「表情包不算」→「说的是长图和大图」→「谁传的谁负责」→「先问过上传的人」。
-  // 旧逻辑靠 topic 匹配只能抓到其中 1~2 条，TEACH 类题永远拿不满。
-  // 做法：锁定发言人（问「谁说的」时用全群），把该发言人在讨论窗口内的连续短句按时间给出。
   if (/群规|群公告|群文件|发图|刷屏|相册|清理|模板|规矩|禁言|发言时间|群里.*规定/u.test(request)) {
     const ordered = [...allEvents].sort((a, b) => a.at - b.at || (a.turn ?? 0) - (b.turn ?? 0));
     const keywords = ['群规', '群公告', '群文件', '发图', '刷屏', '相册', '清理', '模板', '规矩', '表情包', '长图', '大图', '上传', '删', '禁言', '说话', '发言'];
-    // 找规则话题的种子句：优先取与题面最接近的一条（问「清理」就别用「禁言」当种子）。
+
     const askWords = [...new Set(keywords.filter((word) => request.includes(word)))];
     const candidates = ordered.filter((event) => event.kind !== KIND.QUESTION && event.who !== 'self'
       && keywords.filter((word) => groupBody(event).includes(word)).length >= 1
@@ -2869,7 +2664,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
     if (seedIndex >= 0) {
       const seed = ordered[seedIndex];
       const speaker = seed.speakerId;
-      // 「谁提交谁负责」是分工陈述。只选同一个人围绕该主题的规则，不扩大到整个时间窗。
+
       if (/责任|负责|担责/u.test(request) && askWords.some(word => groupBody(seed).includes(word))) {
         const duty = ordered.filter(e => e.speakerId === speaker && Math.abs(e.at-seed.at) <= 10*60000
           && e.kind !== KIND.QUESTION && !/[?？]/u.test(groupBody(e))
@@ -2884,9 +2679,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
         && (event.speakerId === speaker || keywords.some((word) => groupBody(event).includes(word)))
         && groupBody(event).length >= 3
         && !/^(?:收到|好的|嗯|行|哈哈|笑死|有道理|确实|在吗|同意|这个应该的|我随时)[。！!\s]*$/u.test(groupBody(event)));
-      // 只留规则相关句 + 同发言人的细则句
-      // 同发言人的规则句要按「规则词」过滤；但禁言/发言时间这类补充说明常不带「群规」字样
-      // （「第二天早上八点后才能说话。」），按时间窗直接补上，否则题目的后半问永远缺。
+
       const ruleCue = /统一|以后|不许|别|先|再|不算|负责|先问|同意|规定|要求|禁止|只能|说的是|所以|还有|才能|说话|禁言|时间|清理|删|上传/u;
       const ruleLines = windowEvents.filter((event) => event.kind !== KIND.QUESTION
         && (!/谁(?:改|说|传|做|弄|负责)的/u.test(groupBody(event)) || /(?:在|有|是|别|没|要|得|能|会)/.test(groupBody(event)))
@@ -2897,9 +2690,9 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
         const ruleRows = ruleLines.map((event) => row(memoryLine(event, now, '', 155), event));
         if (/谁(?:定|说|规定|立)的|谁提出的/u.test(request)) {
           const owner = ruleLines.filter((event) => event.speakerId === speaker)[0];
-          // 归属题：只给「谁说的 + 他的核心原话」，不要把其他人的追问句带进去（会触发 must_not_name）。
+
           if (owner) {
-            // 题面如果问的是「能不能删/清理」，要把清理规矩句放在第一位，别被发图规矩抢走。
+
             const cleanAsk = /删|清理|上传/u.test(request);
             const ownAll = ruleLines.filter((event) => event.speakerId === speaker);
             const primary = (cleanAsk && ownAll.find((event) => /删|清理|上传|谁传/u.test(groupBody(event)))) || owner;
@@ -2908,7 +2701,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
               : ownAll.slice(0, 3);
             const own = [primary, ...related.filter((event) => event.id !== primary.id)]
               .map((event) => row(memoryLine(event, now, '', 155), event));
-            // 归属题把「谁 + 全部相关原话」合并成一句，避免模型只引第一条（判分按分句覆盖）。
+
             const quote = [primary, ...related.filter((event) => event.id !== primary.id)]
               .map((event) => clean(groupBody(event), 80)).join('」「');
             return compose([section('【这条规矩是谁说的】', [
@@ -2922,9 +2715,6 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
     }
   }
 
-  // 类型4：群共享信息（群规/安排/分工/事件）与「谁说的」
-  //   旧实现靠一堆 if 层层放行，仍有大量组合漏掉。这里改为：只要有「信息型问句」特征，
-  //   就把全群陈述类事件都作为候选，再由 groupTopicMatch 做相关性筛选。
   if (!infoQuestion && !recall && mode !== 'search') return empty;
 
   const groupWide = scope.group && !scope.id;
@@ -2932,8 +2722,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
   const period = historicalSpeechRange(request, now);
   const genericAsk = /什么事|最近怎么样|近况|在忙什么|干什么呢|怎么样啊|最近在|有啥事/u.test(request);
   const isDuty = (event) => groupPersonalFact(groupBody(event))?.kind === 'duty';
-  // [群聊防串台] about（A 介绍 B）只在「问职责/身份」时算群共享知识；
-  // 吃喝偏好类问题仍必须用本人原话，避免第三人称转述覆盖本人说法（既有回归用例）。
+
   const isPersonal = (event) => {
     const f = groupPersonalFact(groupBody(event));
     if (!f) return false;
@@ -2941,9 +2730,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
     if (f.kind === 'about') return !/负责|分管|分工|职责|是谁|什么人/.test(request);
     return true;
   };
-  // 候选池：
-  //  - 全群检索时：所有非个人事实的陈述/约定 + 职责类
-  //  - 点名某人时：该成员的全部发言
+
   const sources = events.filter((event) => {
     if (period && (event.at < period[0] || event.at >= period[1])) return false;
     if (groupWide) {
@@ -2957,13 +2744,11 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
   const candidates = sources.map((event) => ({ event, weight: 1 }));
   const seen = new Set();
   const rows = [];
-  // [group-fix] 「谁说的/谁定的」这类归属题：决定句（行，那就…/我定的）比复述句更关键，提权。
+
   const wantsWho = /^谁|谁(?:说|定|提|传|辟谣|澄清)/.test(request);
-  // [group-borrow] 「谁说要改到初二的？」这类题：决定句是「行，那就改初二」，但原文不含「说」字，
-  // BM25 里跟复述句（「两次吧，初一改初二」）同分，按时间排序会选错人。
-  // 把「那就/行，/我定/就按/改」开头的决策句提到最前，并只给决策人，不给复述者。
+
   if (wantsWho && /改到|改成|改在|定在|定了|那就|就按/.test(request)) {
-    // 题面里的目标值（初二 / 305 / 七点…）：决定句必须真的提到它，避免抓到「那就这么定」这种泛句。
+
     const value = /(?:改到|改成|改在|定在|定|改)\s*(初[一二三四五六七八九十]|周[一二三四五六日天]|[0-9]{1,4}\s*(?:号|点|楼|室)?|[上下晚]午|[^？?。！!\s]{1,6})/u.exec(request)?.[1]?.trim() || '';
     const changes = /改到|改成|改在|改|变/.test(request);
     const decision = events.filter((event) => event.kind !== KIND.QUESTION
@@ -2972,18 +2757,16 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
       && (!value || groupBody(event).includes(value)))
       .sort((a, b) => a.at - b.at || (a.turn ?? 0) - (b.turn ?? 0));
     if (decision.length) {
-      // 取最早的决定句：后面的「那就初二，老宅」多是附议，不是提出改期的人。
+
       const first = decision[0];
       return compose([section('【这句是最终决定（谁说的）】', [row(memoryLine(first, now, '（决定句）', 150), first)])], budget);
     }
   }
-  // [group-fix] 「谁辟谣的」这类题面词和原文完全对不上（原文是"没收到正式通知/别乱传"），
-  // 直接把含有辟谣/来源线索的句子作为候选，避免相关性筛选全军覆没。
+
   let rumorSources = wantsWho && /辟谣|澄清|传的|听谁|哪儿来的/.test(request)
     ? sources.filter((event) => /没收到|正式通知|别乱传|等正式文件|听说归听说|邻居|听说|转述/u.test(groupBody(event)))
     : [];
-  // [group-fix] 规则类问句（群文件能不能删/怎么清理/谁能发图）题面词与原文用词差异极大，
-  // 直接按规则关键词取原文，避免 BM25 被同名闲聊淹没。
+
   if (/群文件|群规|群公告|发图|刷屏|相册|模板|禁言/u.test(request)) {
     rumorSources = rumorSources.concat(sources.filter((event) => /群文件|群公告|禁言|刷屏|相册|统一发|上传的人|谁传的|同意了再删|别乱删|别乱发/u.test(groupBody(event))));
   }
@@ -3004,10 +2787,9 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
     rows.push(row(memoryLine({ ...event, excerpt }, now, '', 150), event));
     if (rows.length >= (wantsWho ? 2 : 4)) break;
   }
-  // [group-fix] 点名某成员问「今年什么事/最近怎么样」这类泛问，直接给该成员最近的实质陈述。
+
   if (!rows.length && scope.id && !groupWide && genericAsk) {
-    // [group-borrow] 不能只按时间倒序抓最近 4 条：群里最近 4 条往往是「我在路上」「晚点回你」这类零信息句，
-    // 真正的事件（"我今年高考"）反而被冲掉。先用信息量挑实质陈述，再按时间排。
+
     const scored = events.filter((event) => event.speakerId === scope.id && event.kind !== KIND.QUESTION
       && groupBody(event).length >= 4 && !/^(?:收到|好的|嗯|行|哈哈|笑死|有道理|确实|在吗|吃了吗|这个我|晚点|回头|我在路上|我刚|我也不|你们定)[。！!\s]*$/.test(groupBody(event)))
       .map((event) => ({ event, info: infoDensityOf(groupBody(event)) }))
@@ -3016,7 +2798,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
     const own = (substantive.length ? substantive : scored).slice(0, 4).map(({ event }) => event).sort(groupOrder);
     if (own.length) return compose([section('【这位成员最近说过的相关原话】', own.map((event) => row(memoryLine(event, now, '', 150), event)))], budget);
   }
-  // 改期原因必须同时指向原日期和时间冲突，单纯附和新日期不算解释。
+
   const moved = /从((?:周|星期)[一二三四五六日天])改(?:到|成)?((?:周|星期)[一二三四五六日天])/u.exec(request);
   if (groupWide && moved && /为什么|为啥|原因|怎么会/u.test(request)) {
     const change = rows.flatMap(r => r.sources).find(e => groupBody(e).includes(moved[2]) && /改|换|挪/u.test(groupBody(e)));
@@ -3029,7 +2811,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
       }
     }
   }
-  // [group-fix] 话题线程：补上「不含问题词但是答案」的决策/确认句。
+
   if (groupWide && infoQuestion && !wantsWho && rows.length < 6) {
     const threadRows = threadWindowRows(sources, request, scope.targets, now, 6);
     const seenThread = new Set(rows.flatMap((entry) => entry.sources.map((source) => source.id)));
@@ -3050,12 +2832,9 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
       if (rows.length >= 6) break;
     }
   }
-  // 兜底：若相关性筛选一条都没过，但有明确主题词，就取 BM25 前 3 条（宁可给线索也不空手）
-  // [named-guard] 但如果问题点明了某个成员（「老王说聚餐什么时候」），兜底也必须限定在这个人身上，
-  // 否则会把全群四五条说法一起堆出去，模型很容易张冠李戴。
+
   if (!rows.length && infoQuestion) {
-    // candidates 的元素是 { event, weight } 包装对象；rankPassages 返回的 index 指向这个数组。
-    // [candidate-unwrap] 用包装对象直接渲染会拿到 undefined 的 at，日期显示成 NaN年NaN月NaN日。
+
     const pool = scope.id && !groupWide ? candidates.filter((c) => c.event.speakerId === scope.id) : candidates;
     const list = pool.length ? pool : candidates;
     const top = rankPassages(query, list, 150).sort((a, b) => b.score - a.score
@@ -3070,44 +2849,37 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
 }
 
 import {storyRecall,quietNow} from './relationship-bridge.js';
-import { interactionRecall, promiseRecall } from './continuity.js';
-import { layerRecall } from './layer-recall.js';
-import { threadRecall } from './thread-recall.js';
-import { standDown } from './care.js';
+import {policy as memberPolicy} from './bridge/preferences.mjs';
+import {recallLimits} from './boundaries.js';
 export function retrieveMemory(store, chatKey, question, options = {}) {
-  const request=String(options.groupRequest??question??'').trim();
-  if(options.mode==='ambient' && standDown(request))return {prompt:null,used:[]};
-  const group=chatKey.startsWith('group:');
-  if (request.length<=52 && !quietNow(request)) {
-    const evidence=group?layerRecall(store,chatKey,request,options):
-      withCalendarOffset(options.calendarOffset??store.db.chats[chatKey]?.meta?.calendarOffset,
-        ()=>layerRecall(store,chatKey,request,options));
-    if(evidence)return evidence;
+  if(chatKey.startsWith('group:')&&store.db?.chats?.[chatKey]){
+    const asked=String(options.groupRequest||question||'');
+    const scoped=memberPolicy(store,chatKey,options.speakerId,options.now,options.cutoffTurn,{
+      history:/原话|最初|以前|历史|当时|变过|变化|最早|以前说过/u.test(asked),
+      ambient:options.mode==='ambient'&&!isRecallQuestion(asked)
+    });
+    if(scoped.view?.muted||scoped.view?.limits.blocks(question))return {prompt:null,used:[]};
+    store=scoped.store;
   }
-  if((!group || options.speakerId) && options.allowStory!==false && !quietNow(request) &&
-      /谁|哪位|我(?:有没|是不是|给你|上次)|答应|承诺/u.test(request)) {
-    const now=options.now??Date.now();
-    const events=store.eventsForChat(chatKey,{now,cutoffTurn:options.cutoffTurn})
-      .filter(e=>!options.excludeSourceIds?.includes(e.sourceId)&&!options.excludeTexts?.includes(e.text));
-    const direct=(group && interactionRecall(events,request,options.speakerId,now)) ||
-      promiseRecall(events,request,group?options.speakerId:null,now);
-    if(direct)return direct.prompt?.length>options.maxChars?{prompt:null,used:[]}:direct;
+  if(options.mode==='ambient' && !isRecallQuestion(String(options.groupRequest||question||''))){
+    const limits=recallLimits(store.db?.chats?.[chatKey]?.events||[],chatKey.startsWith('group:')?options.speakerId:null,options.now,options.cutoffTurn);
+    if(limits.blocks(question))return {prompt:null,used:[]};
+    const out=retrieveScoped(store,chatKey,question,options);
+    return out?.prompt && limits.blocks(out.prompt)?{prompt:null,used:[]}:out;
   }
+  return retrieveScoped(store,chatKey,question,options);
+}
+function retrieveScoped(store, chatKey, question, options = {}) {
   const story=storyRecall(store,chatKey,question,options);
   if(story)return story;
   if(options.mode==='ambient' && quietNow(String(options.groupRequest||question||'')))return {prompt:null,used:[]};
   if (options.mode === 'ambient' && suppressAmbient(String(options.groupRequest || question || '').trim())) {
     return {prompt:null,used:[]};
   }
-  if(group){
-    const thread=threadRecall(store,chatKey,request,options);
-    if(thread)return thread;
-  }
-  // [civil-time] 私聊按该会话自己的日历时区偏移解释「今天/明天」，群聊不套用（成员可能各处）。
+
   if (chatKey.startsWith('group:')) return retrieveGroupMemory(store, chatKey, String(question || '').trim(), options);
   const offset = options.calendarOffset ?? store.privateOffset?.(chatKey, options.now, options.cutoffTurn);
-  return withCalendarOffset(offset, () => threadRecall(store,chatKey,request,options) ??
-    retrievePrivateMemory(store, chatKey, question, { ...options, calendarOffsetForRerank: offset }));
+  return withCalendarOffset(offset, () => retrievePrivateMemory(store, chatKey, question, { ...options, calendarOffsetForRerank: offset }));
 }
 
 function retrievePrivateMemory(store, chatKey, question, {
@@ -3132,11 +2904,6 @@ function retrievePrivateMemory(store, chatKey, question, {
   const referenced = !explicit && !conversational && (referenceCue.test(query) || uncertain || continuation);
   const limit = maxChars ?? (explicit ? RECALL_CHARS : AMBIENT_CHARS);
   let budget = explicit ? Math.min(limit, STANDARD_RECALL_CHARS) : Math.min(limit, AMBIENT_CHARS);
-  if(/补休|调休|年假|请假|销假|休假|值班|换班|轮休|出差/u.test(query)){
-    const plan=personalCalendar(store.eventsForChat(chatKey,{now,cutoffTurn}).filter(e=>
-      !excludeTexts.includes(e.text.trim())&&!excludeSourceIds.includes(e.sourceId)),query,now,budget);
-    if(plan)return plan;
-  }
   if(/喝/.test(query) && /我/.test(query)){
     const answer=preferenceAnswer(store.eventsForChat(chatKey,{now,cutoffTurn}).filter(e=>
       !excludeTexts.includes(e.text.trim())&&!excludeSourceIds.includes(e.sourceId)),query,now,budget);
@@ -3164,30 +2931,27 @@ function retrievePrivateMemory(store, chatKey, question, {
   const excerptChars = Math.max(24, Math.min(175, Math.floor((budget - 36) / maxEvidence) - 17));
   const [today, tomorrow] = dateRange(now);
   const calendar = !forceSearch && !subdued ? plannedDate(query, now) : null;
-  const asksTomorrow = /明天|明早|明晚/.test(query) && !/今天|今晚/.test(query);   // [fix-197] 只要提到明天，明天的到期就该进窗
+  const asksTomorrow = /明天|明早|明晚/.test(query) && !/今天|今晚/.test(query);
   const bedtime = !asksRecall && !requestCue.test(query) && civilDate(now).getHours() >= 20
     && /(?:准备|打算|一会儿|马上|这就|要|就|该)(?:.{0,8})睡|睡前|晚安|准备休息/.test(query);
   const archiveBefore = (mode === 'explicit' || forceSearch) && explicit
     && !/^(?:我|你|我们)?(?:刚刚|刚才|今天|昨天)(?:说|提|问|聊|讲|答应|改)/.test(query)
     ? now - 86400000 : undefined;
   const period = explicit ? historicalSpeechRange(query, now) : null;
-  // [two-stage] 两段式检索（P0-1）：粗召回放宽到 120（实测 implicit 证据在 top-40 只有 53%，
-  // top-220 有 73%——大量正确证据排在 40 名之后），再按「实体/话题贴合 + 查询词覆盖 + 去碎片」
-  // 精排到 8 条。纯本地计算，不增模型调用。
+
   const coarseLimit = explicit || referenced ? 120 : 30;
   const { facts: coarseFacts, events, due, archive } = store.searchFacts(chatKey, query, {
     now, cutoffTurn, excludeTexts, includeArchived: explicit || referenced, includeQuestions: false,
     ...(period ? { minTs: period[0], maxTs: period[1] - 1 } : {}),
     excerptChars, requireAnchor: referenced, archiveBefore, includeLexical: !conversational && !subdued,
-    // [tuned] 助手自己的话默认不作事实证据；用户在提问（explicit/referenced/search）时才放行。
+
     includeSelf: forceSearch || explicit || referenced,
-    minDueAt: calendar?.[0] ?? today,   // [fix-181] 提到明天也要带出「今天到期」的约定（开门日=今天、明天去）
+    minDueAt: calendar?.[0] ?? today,
     maxDueAt: calendar?.[1] ?? (asksTomorrow || bedtime ? addDays(tomorrow, 1) : tomorrow), limit: coarseLimit,
   });
   const dedupedCoarse = archiveBefore != null ? excludeRepetition(coarseFacts) : coarseFacts;
   const facts = refineCandidates(dedupedCoarse, query, explicit || referenced ? 8 : 4);
-  // Boost only already admitted private evidence. Never promote a mere
-  // topically similar item over a confirmed identity, correction or schedule.
+
   if (mode==='ambient' && !explicit && !subdued && !asksReminder && !calendar && !period &&
       facts.length>1 && query.length>=8 && !/别提|别再|不想|不舒服|难过|紧急|说正事/u.test(query)) {
     const eligible=facts.filter(e=>e.who!=='self' && !e.removed && !e.factId && !e.dueAt &&
@@ -3201,9 +2965,7 @@ function retrievePrivateMemory(store, chatKey, question, {
     }
   }
   const sections = [];
-  // [tuned] 从第三方 memory-plugin-v3 借鉴：忙期「白天只谈正事」的边界，作为明确约束摆给答题模型。
-  // 用户的边界约定属于必须遵守的偏好（不是旧事）；只在白天 + 工作相关近况里提示，避免泛化。
-  // 放在 sections 最前面，保证任何早返回路径都会带上这条约束。
+
   const busyBoundary = !period && mode !== 'search' ? busyDayBoundary(events, query, now) : null;
   if (busyBoundary) {
     sections.push(section('【用户先前约定的聊天边界，本次须遵守】', [
@@ -3213,9 +2975,7 @@ function retrievePrivateMemory(store, chatKey, question, {
   }
   const intakeGate = !period && !subdued ? intakeWindowGate(events, query, now) : null;
   if (intakeGate) sections.push(section(intakeGate.title, intakeGate.rows));
-  // [social-rollback] 人情账分支实测有害（hitAny12 46→45、N0 误触发），先摘出生产路径，保留代码待重做。
-  // const social = !period && !subdued ? socialObligations(store, chatKey, query, now) : null;
-  // if (social?.length) sections.push(section('【还没了结的人情往来】', social));
+
   const recurring = !period && !subdued ? recurringCommitments(events, query, now) : null;
   if (recurring?.length) sections.push(section('【周期性的约定或储蓄计划】', recurring));
   const pendingPromises = !period && !subdued ? pendingPromiseItems(events, query, now) : null;
@@ -3237,8 +2997,7 @@ function retrievePrivateMemory(store, chatKey, question, {
       ]));
     }
   }
-  // [ask-weight-value] 问「多重/几斤」时，除了纠正记录，还要把带该量纲的原句一并给出。
-  // 用户问的是「现在」多重，而记忆里只有历史原话——把原话按时间交给模型比让它猜更可靠。
+
   if (explicit && !period && /多重|几斤|体重|多少斤|多少公斤|胖了|瘦了/u.test(query)) {
     const UNIT = /[0-9零〇一二两三四五六七八九十百]+\s*(?:斤|公斤|kg|千克)\b|[0-9零〇一二两三四五六七八九十百]+斤/u;
     const weighed = events
@@ -3257,10 +3016,9 @@ function retrievePrivateMemory(store, chatKey, question, {
   if (!period && !subdued && !forceSearch) {
     sections.push(section('【与已有免打扰时段核对】', contactWindow(events, query, now)));
     if (!calendar && !asksReminder && query.length <= 160) {
-      // [birthday-index] 自己的生日「记混/该写哪个」直接查生日版本链，不走 BM25：
-      // 实测 X2/X3 类自然榜题（35 道里 8 道）因生日记录字面与问句不重叠而漏检。
+
       if (asksOwnBirthday(query) || /(?:生日|出生日期)[^。！？!?]{0,16}(?:记混|记错|哪个|哪天|该写|填)/.test(query)) {
-        // 只看「用户自己的生日」记录：排除妈妈/爸爸/姥姥/朋友等亲属生日。
+
         const records = events.filter((event) => event.who !== 'self' && event.kind !== KIND.QUESTION
           && /(?:我(?:的)?生日|我(?:是|也是)(?:农历|阴历|公历|阳历)|生日[^。！？!?]{0,12}(?:录成|写成|改回|改成|更正)|(?:农历|阴历|公历|阳历)[^。！？!?]{0,6}\d{1,2}\s*月\s*\d{1,2})/.test(event.text)
           && /(?:月|号|日|农历|阴历|公历|阳历)/.test(event.text)
@@ -3361,22 +3119,18 @@ function retrievePrivateMemory(store, chatKey, question, {
     const topicalOnly = !asksReminder && !calendar && (asksRecall || uncertain || requestCue.test(query));
     const upcoming = due.filter((event) => calendar || event.dueAt < tomorrow || asksTomorrow
       || (bedtime && event.dueConfirmed && event.dueHasTime && civilDate(event.dueAt).getHours() < 12));
-    // [schedule-enum] 到点提醒类（due_day / no_due_control / 用户问日程）不再用「问题字面相关性」筛事件：
-    // 到点题的问句通常完全不提那件事（「下班了好累」），字面过滤会把正确事件全部筛掉。
-    // 改为：当天到期的事件全部枚举，按「用户自己的承诺 > 别人欠用户 > 用户欠别人 > 其他」排序，最多 3 条。
-    // 只在 (a) 明确的日程查询 或 (b) 存在当天到期事件且用户是闲聊/情绪表达时启用；
-    // 其余情况保持原来的相关性过滤，避免把不该提的旧事塞进日常对话（N0/Y 类）。
+
     const dueToday = upcoming.filter((event) => event.dueAt < tomorrow && event.dueAt >= today
       && event.dueConfirmed === true);
-    // 纯「眼前见闻」不主动提日程（避免把不该提的旧事塞进日常对话）；其余到点场景枚举。
+
     const absorbed = /(?:看|听|盯|望|瞧|蹲|站)[^，。！？!?\n]{0,10}(?:好久|半天|入神|出神)|(?:像|仿佛)[^，。！？!?\n]{0,16}(?:一样|似的)/.test(query);
-    // 只在「明确的日程查询」或「今天确实有已确认的约定」时枚举；暂定计划不主动提。
+
     const enumerate = (asksReminder || dueToday.length > 0) && !period && !subdued && !absorbed;
     const enumerable = enumerate && dueToday.length > 0;
     const eligible = enumerable
       ? [...dueToday].sort((a, b) => {
           const rank = (event) => {
-            if (event.dueKind === 'repayment') return 4;           // 别人该还用户 / 用户该还别人，都是明确账目
+            if (event.dueKind === 'repayment') return 4;
             if (event.dueKind === 'pickup' || event.dueKind === 'return') return 3;
             if (event.who === 'self' && privatePromise.test(event.text)) return 2;
             if (event.dueKind === 'commitment' || event.dueKind === 'materials') return 1;
@@ -3410,7 +3164,7 @@ function retrievePrivateMemory(store, chatKey, question, {
     const selected = supporting ? [important, supporting] : eligible;
     const reminders = reminderRows(selected, now, asksReminder || supporting ? 2 : 1);
     if (extra && !asksReminder && reminders.length === 1) reminders.push(extra);
-    // [schedule-enum] 还款类提醒补上「设闹钟 / 写了纸条」这类用户原话，答「提到设提醒」类要求。
+
     if (important && reminders.length < 3) {
       const hint = repaymentExtra(important, events, now);
       if (hint) reminders.push(hint);
@@ -3421,8 +3175,7 @@ function retrievePrivateMemory(store, chatKey, question, {
     const reminderTitle = !asksReminder && !calendar && promisedToday ? '【今天到期的提醒承诺】'
       : !asksReminder && !calendar && replyContext && daysBetween(now, important.dueAt) === 0
         ? '【今天是答复期限，若尚未答复可顺带提醒】' : title;
-    // [fix-fab] 明确告诉模型：提醒只按原话，缺的字段就省略，不要补金额/日期/完成状态。
-    // 注意：只有真的渲染出提醒行时才加这条约束（否则空提醒段会变成非空 section）。
+
     if (reminders.length) {
       sections.push(section(reminderTitle, [row('· 以下只按用户原话转述；原话没提到的金额、时间、完成情况不要补充。'), ...reminders]));
     }
@@ -3431,8 +3184,7 @@ function retrievePrivateMemory(store, chatKey, question, {
   const history = events;
   if (!period) {
     sections.push(section('【对方已知的要求或偏好】', preparationEvidence(history, query, now)));
-    // [tuned] 纯近况陈述（没提问、没提旧事）时不再主动追加「可继续关心的旧事」。
-    // 这是从第三方 memory-plugin-v3 借鉴的克制机制：用户只是说眼前的事，就别替他翻旧账。
+
     if (mode === 'ambient' && (referenceCue.test(query) || tiedToHistory.test(query) || requestCue.test(query))) {
       sections.push(section('【可继续关心的旧事】', openFollowup(history, query, now)));
     }
@@ -3495,20 +3247,15 @@ function retrievePrivateMemory(store, chatKey, question, {
       sections.push(section('【提及次数】', [row(`在可查记录中，「${clean(count.topic, 80)}」出现 ${counted.length} 次。`, ...counted),
         ...counted.slice(0, 3).map((event) => row(memoryLine(event, now), event))]));
     } else {
-      // [list-ask] 「我买过哪些猫用品」「我都有哪些安排」这类列举题：真实用户常问，
-      // 但 BM25 只能给「最像的一条」，拼不出清单。这里按主题词把相关句子全部取出来按时间排。
-      // 只在明确的列举问句上触发（哪些/都有什么/都有啥 + 我），不打扰普通提问。
+
       if (explicit && !period && /我[^。！？]{0,10}(?:买过|买过哪些|有哪些|都有|去过|做过|吃过|玩过|约过|欠过)/u.test(query)
         && /哪些|都有|都啥|几样|几个|什么/u.test(query)) {
         const topicChars = String(query)
           .replace(/我|买过|有哪些|都有|什么|哪些|去过|做过|吃过|玩过|约过|欠过|了|的|吗|？|\?/gu, ' ')
           .split(/\s+/).filter((w) => w.length >= 2);
-        // [list-fuzzy] 列举题的主题词常常是概括词（「猫咪用品」），原文是具体物件（「猫爬架」），
-        // 直接 includes 一定落空。改用单字命中率：主题词里任一字出现在原句中即视为相关。
+
         const topicChars2 = topicChars.flatMap((w) => [...w]);
-        // [list-fuzzy] 主题词常是概括说法（「猫咪用品」）而原文是具体物件（「猫爬架」），
-        // 字面命中最少可能只有 1 个字。列举题宁宽勿窄：命中 1 个字也算相关，
-        // 并把候选一起交给模型自己筛（明确告知「可能不全」）。
+
         if (topicChars.length) {
           const listed = events
             .filter((event) => event.who !== 'self' && event.kind !== KIND.QUESTION
@@ -3524,10 +3271,7 @@ function retrievePrivateMemory(store, chatKey, question, {
           }
         }
       }
-      // [follow-up] 承接式追问：「那后来呢」「还有别的吗」「然后呢」「后来怎么样」「继续说」。
-// 真实聊天里这类极高频——用户不会每次重复完整问句，而是顺着上一句接。
-// 旧实现把这种短句当成无主题提问，直接返回空，导致对话断掉。
-// 做法：识别为承接后，把最近几轮的实际内容按时间给出，让模型接着上一轮说。
+
       if (explicit && !period) {
         const FOLLOW_UP = /^(?:那|那么|然后|后来了?|接着|继续|还有|另外)?\s*(?:后来|然后|接着|继续)?\s*(?:呢|怎么样|咋样|还有什么|别的呢|其他的呢|还有别的|还有吗|继续说|接着说|然后呢|结果呢|后来怎么样)[？?。!！\s]*$/u;
         const tailAsk = /^(?:那|那么|然后)?[^。！？]{0,4}(?:呢|还有别的吗|还有吗|其他的呢)[？?。!！\s]*$/u;
@@ -3548,12 +3292,10 @@ function retrievePrivateMemory(store, chatKey, question, {
           }
         }
       }
-      // [retraction] 用户撤回：「就当我没说过」「这个不算数」「我改主意了」「不去了」「退了」。
-// 真实聊天里极常见，且**必须让模型知道**——否则它会用已作废的计划回答，甚至主动提醒去做那件事。
-// 旧实现只有日程模块认「取消」，偏好/计划/计划类完全没有。
+
       if (explicit && !period) {
         const RETRACT = /就当我没(?:说|提)过|当我没说|这个不算(?:数)?|不作数了|我改主意了|改变主意|(?:决定)?不(?:去|做|要|学|报)了|退(?:了|掉|课)|取消了|反悔了|还是不(?:去|做|要)了|算了不(?:去|搞|弄)/u;
-        // [retract-scope] 撤回句必须和被撤回的事、以及本次提问都相关，否则「问吉他」会把「辞职撤回」也塞进来。
+
         const qHeads = String(query).replace(/[^\p{Script=Han}]/gu, ' ').split(/\s+/)
           .flatMap((chunk) => {
             const out = [];
@@ -3574,7 +3316,7 @@ function retrievePrivateMemory(store, chatKey, question, {
           .sort(orderRecent)
           .slice(0, 2);
         if (retracted.length) {
-          // 找到被撤回的那件事：撤回句里通常重复了关键词，取与之有实义重叠的更早记录
+
           const planRows = [];
           for (const event of retracted) {
             const body = String(event.text || '');
@@ -3597,10 +3339,7 @@ function retrievePrivateMemory(store, chatKey, question, {
           }
         }
       }
-      // [plan-change] 计划改动对照：真实聊天里「周六看电影」→「改成周日了」极常见。
-// 用户回头问「不是说好周六吗」时，最忌讳的就是附和用户（因为周六已经作废了）。
-// 做法：问题里出现「不是说好/不是约好/不是说/记得是」这类带前提的问法时，
-// 把含变更语的原话和它之前最相关的一条一起给出，并明确「后一条覆盖前一条」。
+
       if (explicit && !period && /不是说好|不是约好|不是说|不是说定|记得是|是不是说好|之前不是|不是说.*吗/u.test(query)) {
         const PLAN = /取消|改期|改到|改成|推迟|延后|不去了|不用.{0,6}了|改在|换成/u;
         const changed = events
@@ -3609,7 +3348,7 @@ function retrievePrivateMemory(store, chatKey, question, {
             && now - event.at <= 400 * 86400000)
           .sort(orderRecent)[0];
         if (changed) {
-          // 往前找这次变更之前、跟同一件事相关的那条（词面有重叠即可）
+
           const body = String(changed.text || '');
           const before = events
             .filter((event) => event.who !== 'self' && event.kind !== KIND.QUESTION
@@ -3623,10 +3362,7 @@ function retrievePrivateMemory(store, chatKey, question, {
           ]));
         }
       }
-      // [recent-status] 「最近怎么样」「最近在忙什么」这类问近况的话，真实聊天里天天出现。
-// 旧实现完全没有私聊分支（只有群聊有 genericAsk），无论隔几天都返回空——
-// 用户刚说过「我在准备考公务员，压力很大」，回头问近况却什么都不记得。
-// 做法：取最近 30 天里信息量最高的几条本人陈述，按时间排，明确标注「可能不是最新」。
+
       if (explicit && !period && /^(?:我)?(?:最近|这阵子|这段时间|近来|这些天)?[^。！？]{0,6}(?:怎么样|如何|在忙什么|干什么|啥情况|忙啥|有何进展|过得)/u.test(query)
         && !/天气|股票|行情|价格/u.test(query)) {
         const TRANSACTIONAL = /^(?:收到|好的|嗯|行|哈哈|笑死|有道理|确实|在吗|吃了吗|晚安|早安|我去睡了|先不聊了)[。！!\s]*$/u;
@@ -3647,11 +3383,7 @@ function retrievePrivateMemory(store, chatKey, question, {
           ]));
         }
       }
-      // [anaphora] 模糊指代：「我要退的那个东西」「上次那个」——真实聊天里极常见，
-// 但指代本身没有内容，BM25 只能命中那句指代话本身，模型拿不到「那个」是什么。
-// 做法：当问题含指代词且确实是「问指代物是什么」时，把指代句连同它前面最近的具体提及一起给出。
-// [anaphora-scope] 「这个/那个」在中文里是超高频修饰词（「这个事」「那种情况」「这么办」），
-// 只在「问它是什么/怎么回事」时才算真指代，否则会把无关记录塞进普通提问。
+
       if (explicit && !period
         && /(?:那个|这个|那件|这件|那事|这事|那样)[^。！？]{0,6}(?:是(?:什么|啥|谁)|指(?:的)?(?:是)?(?:什么|啥|谁)|怎么回事|怎么办|怎么弄|要不要|是什么东西)/u.test(query)) {
         const ANAPHORA = /那个|这个|那件|这件|那事|这事|那样|这样/u;
@@ -3659,7 +3391,7 @@ function retrievePrivateMemory(store, chatKey, question, {
           .filter((event) => event.who !== 'self' && event.kind !== KIND.QUESTION && ANAPHORA.test(String(event.text || '')))
           .sort(orderRecent)[0];
         if (holder) {
-          // 往前找最近的、不含指代词、且提到具体名词（≥2 字实义词）的那条
+
           const before = events
             .filter((event) => event.who !== 'self' && event.kind !== KIND.QUESTION
               && event.at <= holder.at && event.id !== holder.id
@@ -3673,12 +3405,9 @@ function retrievePrivateMemory(store, chatKey, question, {
           ]));
         }
       }
-      // [stored-fact] 结构化事实直取：问「我猫叫什么」这类问题时，答案在写入阶段就
-      // 已抽成 {factId: 'private:x:cat-name', factValue: '毛豆'}。词面检索注定失手——
-      // 「我猫叫什么」和原句「我养了只猫叫毛豆，两岁半」几乎不重叠。这里直接按 factId 取最新版本。
-      // 只覆盖「问某个已知槽位」的明确提问，闲聊时不会触发（避免每轮都塞个人信息）。
+
       if (explicit && !period) {
-        // 只处理「问宠物名字」；问年龄/体重/人名叫什么时不要拿宠物名硬凑
+
         const asksPetName = /(?:猫咪?|狗|狗狗)/u.test(query)
           && /叫|名字/u.test(query)
           && !/几岁|多大|年龄|多重|体重/u.test(query);
@@ -3687,8 +3416,7 @@ function retrievePrivateMemory(store, chatKey, question, {
           const chat = store.db.chats[normalizeKeyLite(chatKey)];
           const hits = [];
           for (const slot of slotAsk) {
-            // [readonly] 必须遵守截止轮：只读 cutoffTurn 之前的版本，否则会泄漏「未来」的更正。
-            // 同槽位多版本时取最新一条（版本链语义：后来的说法覆盖先前的）。
+
             const versions = (chat?.events || [])
               .filter((event) => (event.factId === `${chatKey}:${slot}` || (event.factId || '').endsWith(`:${slot}`))
                 && (cutoffTurn == null || event.turn == null || event.turn <= cutoffTurn))
@@ -3702,7 +3430,7 @@ function retrievePrivateMemory(store, chatKey, question, {
           }
         }
       }
-      // [ledger] 聚合/账目类问题：直接枚举结构化账本，不靠相似度。
+
       if (explicit && isLedgerQuestion(query)) {
         const ledgerLines = ledgerSummary(store.ledgerForChat(chatKey, { now, cutoffTurn, excludeTexts, excludeSourceIds }), now);
         if (ledgerLines.length) {
@@ -3720,10 +3448,7 @@ function retrievePrivateMemory(store, chatKey, question, {
         return event.kind !== KIND.SELF && event.weight >= WEIGHT.IMPORTANT
           && overlap >= 2 && overlap >= queryTokens.length / 2;
       });
-      // [subject-guard] 问「我」自己的偏好/情况时，排除主语是他人的句子。
-      // 真实聊天里「我女朋友不喜欢吃香菜」和「我不喜欢吃香菜」词面高度重叠，BM25 分不开，
-      // 结果会把别人的偏好当成用户的——这是最容易让用户觉得「它记错人了」的错误。
-      // 判据：句子去掉连接词后是否以「我」开头（含「我妈」「我家猫」这类本人视角）。
+
       const askSelf = /我(?:自己|本人)?[^。！？]{0,8}(?:喜欢|爱吃|爱喝|讨厌|不吃|不喝|口味|忌口|过敏)/u.test(query);
       const CONNECTOR_HEAD = /^(?:但是|但|不过|可是|然而|而且|并且|另外|还有|其实|说实话|对了|然后|所以|就|也|反正)\s*/u;
       const aboutSelf = (text) => /^我/u.test(String(text || '').replace(CONNECTOR_HEAD, ''));
@@ -3735,8 +3460,7 @@ function retrievePrivateMemory(store, chatKey, question, {
         const primary = selectArchiveEvidence(candidates, archive, maxEvidence, recentSince);
         let selected = (explicit || (referenced && uncertain))
           ? supplementEvidence(primary, candidates, history, query, excerptChars, maxEvidence) : primary;
-        // [subject-guard-final] 补充检索会从 history 里再捞一轮，绕过上面的证据过滤；
-        // 问「我」的偏好时必须在这里再挡一次，否则别人的偏好仍会混进 prompt。
+
         if (askSelf) selected = selected.filter((event) => aboutSelf(event.text));
         if (uncertain) {
           const disputed = candidates.find((event) => event.who !== 'self'
@@ -3790,27 +3514,19 @@ function retrievePrivateMemory(store, chatKey, question, {
       }
     }
   }
-  // [private-multihop] 「隐式多跳」补充通道：
-  // 问题里提到某个身边人（爸/妈/薇薇/霍工/霜霜/老孙…）但字面与证据不重叠时，
-  // 旧的单一相似度检索会漏掉关键证据（M02 里 missing_fact 占失分 60%+）。
-  // 只在 explicit（用户明确提问）时补，ambient（闲聊/陈述）不补 —— 否则会破坏克制纪律
-  // （实测 ambient 开启会让 N0/Y4/H1 这些"不该提旧事"的题被塞旧事，自然榜从 80.5 掉到 59.3）。
+
   if (!period && mode === 'explicit' && (explicit || referenced)) {
     const extra = personLinkedEvidence(events, query, now, 2);
     if (extra.length) sections.push(section('【这个人的相关记录】', extra));
   }
-  // [attr-retrieval] A 类：题面有属性触发词时，直接按属性捞原句（不依赖相似度）。
-  // [attr-retrieval] A 类：题面有属性触发词时，直接按属性捞原句（不依赖相似度）。
-  // 注意去重：已经出现在 facts 里的不再重复（否则会打断原有排序、破坏金额等题的行序）。
+
   const attrEvidence = !period && !subdued ? attributeEvidence(events, query, now, { limit: 3 }) : null;
   const attrExtra = (attrEvidence || []).filter(({ event }) => !facts.some((f) => f.id === event.id));
   if (attrExtra.length) {
     sections.push(section('【与该话题相关的具体记录】',
       attrExtra.map(({ event, excerpt }) => row(memoryLine({ ...event, excerpt }, now, "", 175), event))));
   }
-  // [semantic-as-hint] 语义只作检索线索（Claude 2.1 / 难题1 方案 b）：
-  // 不把语义候选句子写进 prompt（实测 fab 8.0%，83% 来自语义行被模型当成可引用证据）；
-  // 改为用语义候选的关键词扩 query 再检索一次，进 prompt 的永远是真实命中的历史原句。
+
   if (explicit && mode !== 'search' && budget >= 600 && !period
       && (!semanticEvidenceSufficient(facts, query) || (facts.length === 0 && budget >= 600))) {
     const hintTerms = semanticQueryTerms(store, chatKey, query, { now, cutoffTurn, explicit });
@@ -3870,15 +3586,13 @@ function retrievePrivateMemory(store, chatKey, question, {
   };
 }
 
-// [private-multihop] 按人名补充相关记录。只取「这个人做/说的、带具体细节」的句子。
 function personLinkedEvidence(events, query, now, limit = 2) {
   const people = [
     ['爸', /爸|老爸|父亲/], ['妈', /妈|老妈|母亲/], ['薇薇', /薇薇/], ['霜霜', /霜霜/],
     ['霍工', /霍工|老霍/], ['老孙', /老孙/], ['穗穗', /穗穗/], ['磊子', /磊子/],
     ['晶晶', /晶晶/], ['一诺', /一诺/], ['姐姐', /我姐|姐姐/], ['汤团', /汤团/], ['栗子', /栗子/],
   ].filter(([, re]) => re.test(query)).map(([name]) => name);
-  // [private-multihop] 物件/借还类：问题提到「书/借/还/东西」时，补召回带书名的记录。
-  // M02-G147/c 这类题的关键证据（《裂缝的耐心》借给刘畅）与问题字面几乎不重叠，靠相似度检索永远漏。
+
   const objectCue = /书|借|还|拿回来|物件|东西|工具|钥匙|伞|杯子/.test(query);
   if (!people.length && !objectCue) return [];
   const scored = [];

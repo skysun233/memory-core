@@ -1,42 +1,32 @@
 import { civilDate } from './civil-time.js';
-// date-utils.js —— 日期运算（比赛 date_key / date_math 场景）
-//
-// 解决问题："X 是星期几"、"距今多少天"、"农历初几"等日期计算。
-// 纯 JS 实现，不装依赖。
 
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
 
-/** 时间戳 → 星期几 */
 export function weekday(ts) {
   return WEEKDAYS[civilDate(ts).getDay()];
 }
 
-/** 时间戳 → "YYYY-MM-DD" */
 export function dateStr(ts) {
   const d = civilDate(ts);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-/** 时间戳 → "YYYY年M月D日 星期X" */
 export function fullDate(ts) {
   const d = civilDate(ts);
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 星期${weekday(ts)}`;
 }
 
-/** 两个时间戳之间差几天 */
 export function daysBetween(ts1, ts2) {
   const d1 = civilDate(ts1); d1.setHours(0, 0, 0, 0);
   const d2 = civilDate(ts2); d2.setHours(0, 0, 0, 0);
   return Math.round((d2 - d1) / 86400000);
 }
 
-/** N 天后/前的时间戳 */
 export function addDays(ts, days) {
   const date = civilDate(ts);
   return date.setDate(date.getDate() + days);
 }
 
-/** Return the calendar range of an explicit reference to when something was said. */
 export function historicalSpeechRange(question, now) {
   const text = String(question || '');
   if (/(?:现在|如今|目前)(?:呢|又|还|是|怎样|怎么样|叫什么|怎么说)/.test(text)) return null;
@@ -58,12 +48,10 @@ export function historicalSpeechRange(question, now) {
   return [addDays(monday, -7), monday];
 }
 
-/** 解析中文日期描述 → 时间戳（简化版，覆盖常见场景） */
 export function parseChineseDate(text, baseTs = Date.now()) {
   const s = String(text || '');
   const base = civilDate(baseTs);
 
-  // 今天/昨天/明天/后天/大后天
   const dayOffsets = { '大后天': 3, '后天': 2, '明天': 1, '今天': 0, '昨天': -1, '大前天': -3, '前天': -2 };
   for (const [word, offset] of Object.entries(dayOffsets)) {
     if (s.includes(word)) {
@@ -71,21 +59,18 @@ export function parseChineseDate(text, baseTs = Date.now()) {
     }
   }
 
-  // X 天前 / X 天后
   const dayMatch = s.match(/(\d+)\s*天(前|后)/);
   if (dayMatch) {
     const n = Number(dayMatch[1]);
     return addDays(baseTs, dayMatch[2] === '后' ? n : -n);
   }
 
-  // X 周前 / X 周后
   const weekMatch = s.match(/(\d+)\s*(?:周|星期|礼拜)(前|后)/);
   if (weekMatch) {
     const n = Number(weekMatch[1]) * 7;
     return addDays(baseTs, weekMatch[2] === '后' ? n : -n);
   }
 
-  // 上周X / 这周X / 下周X
   const weekDayMatch = s.match(/(上|这|本|下)(?:周|星期|礼拜)([一二三四五六日])/);
   if (weekDayMatch) {
     const targetDay = '一二三四五六日'.indexOf(weekDayMatch[2]) + 1;
@@ -116,7 +101,7 @@ function calendarDate(year, month, day) {
   date.setHours(0, 0, 0, 0);
   return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date.getTime() : null;
 }
-/** 判断日期描述里的日期是否和某个时间戳是同一天 */
+
 export function isSameDay(dateText, ts) {
   const parsed = parseChineseDate(dateText, ts);
   if (parsed == null) return false;
@@ -127,7 +112,6 @@ export function isSameDay(dateText, ts) {
     && d1.getDate() === d2.getDate();
 }
 
-/** 生成日期运算的答案文本 */
 export function answerDateQuestion(question, candidateTs, now = Date.now()) {
   const s = String(question);
 
@@ -141,4 +125,3 @@ export function answerDateQuestion(question, candidateTs, now = Date.now()) {
   }
   return fullDate(candidateTs);
 }
-

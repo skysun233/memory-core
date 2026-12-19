@@ -1,16 +1,3 @@
-// engine/embedding.js —— 2.1.18Extreme 的本地向量引擎（Vulkan GPU 版）
-//
-// 设计目标：
-//   1. 装好即用：模型和运行时随插件分发，不需要 API key、不需要联网；
-//   2. 有显卡就用显卡：node-llama-cpp 的 Vulkan 后端在 Windows / Linux 上
-//      同时支持 NVIDIA（N卡）、AMD（A卡）、Intel（I卡）—— Vulkan 是跨厂商标准；
-//      macOS 用 Metal；显卡不可用时自动退回 CPU（同一个 Vulkan 构建自带 CPU 后端）；
-//   3. 最后兜底：如果 Vulkan 运行时/模型缺失，退回随包的 onnxruntime-web（WASM）
-//      小模型（bge-small-zh-v1.5 q8），保证任何机器上都有语义检索可用。
-//
-// 本文件只负责「选后端 + 描述模型位置」，真正的推理在 semantic-worker.mjs 里，
-// 避免主线程和 worker 各加载一遍模型（大模型加载一次要 1~4 秒、几百 MB 内存）。
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -34,7 +21,7 @@ function firstExistingFile(candidates) {
 
 function firstExistingDir(candidates) {
   for (const dir of candidates) {
-    try { if (dir && fs.existsSync(dir) && fs.statSync(dir).isDirectory()) return dir; } catch { /* ignore */ }
+    try { if (dir && fs.existsSync(dir) && fs.statSync(dir).isDirectory()) return dir; } catch { }
   }
   return '';
 }
@@ -43,7 +30,6 @@ function readJson(file, fallback = null) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 
-/** WASM 小模型的元信息（llama GGUF 的维数由 worker 加载后上报）。 */
 export function modelInfo(modelDir) {
   const config = readJson(path.join(modelDir, 'config.json'), {}) || {};
   const name = String(config._name_or_path || path.basename(modelDir) || 'local-embedding').split('/').pop();
@@ -66,7 +52,7 @@ function findLlamaModel(root, cfg) {
   const hints = LLAMA_MODEL_HINTS.map((item) => path.join(root, item));
   const found = firstExistingFile(hints);
   if (found) return found;
-  // 兜底：vendor/llama/models 下第一个 .gguf（方便用户自己换模型）
+
   const dir = firstExistingDir([path.join(root, 'vendor', 'llama', 'models'), path.join(root, 'models')]);
   if (!dir) return '';
   try {
@@ -93,21 +79,6 @@ function hasWasmRuntime(root) {
     && existsFile(path.join(base, '@huggingface', 'tokenizers', 'dist', 'tokenizers.mjs')));
 }
 
-/**
- * 按配置创建 embedding 描述符。
- *
- * settings.extreme.embedding:
- *   { enabled, mode: 'local'|'gateway'|'off', backend: 'auto'|'vulkan'|'wasm',
- *     modelPath, wasmModelDir, gatewayModel, batchSize, maxLength, queryPrefix }
- *
- * 返回对象字段：
- *   backend      'llama' | 'wasm' | 'gateway'
- *   label        给日志/状态用的名字
- *   modelPath    llama 的 GGUF 路径
- *   modelDir     wasm 的模型目录
- *   queryPrefix  查询侧指令前缀（bge 系列推荐）
- *   gateway      gateway 模式的连接信息
- */
 export function createEmbedder({ root, settings = {}, log = () => {} } = {}) {
   const cfg = settings?.extreme?.embedding && typeof settings.extreme.embedding === 'object' ? settings.extreme.embedding : {};
   const mode = String(cfg.mode || (cfg.enabled === false ? 'off' : 'local')).toLowerCase();

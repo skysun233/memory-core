@@ -1,16 +1,4 @@
-// engine/bootstrap.js —— 首次运行解包 vendor.zip（2.1.18Extreme · Vulkan 版）
-//
-// 为什么要有这一层：
-//   1. QQ Agent 的插件市场安装器限制「解压后总大小 ≤ 32MB、文件数 ≤ 100」，
-//      并且**禁止 .dll/.so/.node**（BANNED_EXT）。而 Vulkan 版必带 GGUF 模型
-//      （330MB）和多平台原生库（.dll/.so/.dylib/.node）。直接铺开必被拒。
-//   2. 解法：发布包里把整个 vendor/ 压成单个 vendor.zip。外层安装器只看到
-//      vendor.zip 一个条目，文件数/后缀/大小都按它本身算，安全过检。
-//   3. 第一次 setup 时把 vendor.zip 解到插件目录下的 vendor/。只解一次。
-//
-// 解包实现：流式读取（fs.createReadStream + inflate），不把 600MB 整包读进内存。
-// 失败不影响插件主体：语义检索自动降级为纯规则。
-
+import {createHash} from 'node:crypto'
 import fs from 'node:fs';
 import path from 'node:path';
 import { createInflateRaw } from 'node:zlib';
@@ -22,7 +10,6 @@ const MARKERS = [
 ];
 const LEGACY_MARKER = path.join('vendor', 'model', 'onnx', 'model_quantized.onnx');
 
-/** 从文件尾部读 EOCD，返回 { count, offset }（中央目录在文件内的字节偏移）。 */
 function readEocd(fd, size) {
   const tailSize = Math.min(size, 22 + 65536);
   const tail = Buffer.alloc(tailSize);
@@ -39,7 +26,6 @@ function readEocd(fd, size) {
   };
 }
 
-/** 读取中央目录，返回条目列表（含本地头偏移与真实压缩大小）。 */
 function readZipEntries(fd, size) {
   const eocd = readEocd(fd, size);
   const dir = Buffer.alloc(eocd.size);
@@ -62,7 +48,6 @@ function readZipEntries(fd, size) {
   return entries;
 }
 
-/** 读取本地头，返回数据起始偏移。 */
 function dataOffset(fd, entry) {
   const header = Buffer.alloc(30);
   fs.readSync(fd, header, 0, 30, entry.localOffset);
@@ -93,15 +78,11 @@ function markerReady(root) {
   return MARKERS.every((marker) => fs.existsSync(path.join(root, marker)));
 }
 
-/**
- * 首次运行解包 vendor.zip → vendor/。
- * @returns {Promise<{ok:boolean, reason?:string, files?:number}>}
- */
 export async function ensureVendor(root, { log = () => {} } = {}) {
   if (markerReady(root)) return { ok: true, reason: 'already' };
   const pack = path.join(root, 'vendor.zip');
   if (!fs.existsSync(pack)) {
-    // 兼容老版本：旧的 WASM 小模型已解包，但没有新模型。提示需要完整包。
+
     if (fs.existsSync(path.join(root, LEGACY_MARKER))) return { ok: false, reason: 'legacy-vendor-only' };
     return { ok: false, reason: 'no-pack' };
   }
@@ -109,6 +90,9 @@ export async function ensureVendor(root, { log = () => {} } = {}) {
   let fd = null;
   try {
     const size = fs.statSync(pack).size;
+    const hash = createHash('sha256');
+    for await (const chunk of fs.createReadStream(pack)) hash.update(chunk);
+    if (hash.digest('hex') !== '3648c5492cd895d1331a5264759d8fb49a74da7fc727de67a351d9b176ea9406') throw Error('运行库校验失败，请使用完整包中的原始 vendor.zip');
     fd = fs.openSync(pack, 'r');
     const entries = readZipEntries(fd, size);
     const vendorRoot = path.resolve(root, 'vendor');
@@ -132,11 +116,10 @@ export async function ensureVendor(root, { log = () => {} } = {}) {
     log(`[extreme] vendor.zip 解包失败：${error?.message ?? error}`);
     return { ok: false, reason: String(error?.message || error) };
   } finally {
-    if (fd != null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+    if (fd != null) { try { fs.closeSync(fd); } catch { } }
   }
 }
 
-/** 是否需要解包（供 setup 快速判断）。 */
 export function vendorReady(root) {
   return markerReady(root);
 }

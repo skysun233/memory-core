@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>本群偏好查看器 · 记忆核心 3.1</title>
+<style>
+*{box-sizing:border-box}body{background:#f5f5f1;color:#1c333b;margin:0;font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif}main{width:min(940px,100% - 36px);margin:4vh auto}header,nav,.head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}header{font-size:13px;padding:12px 0;border-bottom:1px solid #c4d4d3;letter-spacing:1px}h1{font-size:clamp(26px,4vw,36px);line-height:1.3;margin:30px 0 5px}p{color:#4c6468;margin:5px 0 15px}h2{font-size:17px;margin:0}button,textarea{border:1px solid #a2b6b5;border-radius:8px;color:inherit;font:inherit;background:white;padding:7px 13px}button,summary{cursor:pointer}button[aria-pressed=true],#read{color:white;background:#194e51}button:focus-visible,textarea:focus-visible{outline:3px solid #b2893e;outline-offset:2px}textarea{display:block;width:100%;min-height:132px;margin:12px 0;resize:vertical}nav{justify-content:flex-start;margin:22px 0 12px}nav small{margin-left:auto;color:#48636a}section{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(240px,1fr);gap:20px;align-items:start}details,article,aside{background:#fff;border:1px solid #d5ded9;padding:18px 21px;border-radius:14px}aside{background:#e7eeea}article+article{margin-top:12px}strong{display:block;overflow-wrap:anywhere;font-size:18px;margin:9px 0}em{font-style:normal;font-size:13px;border-radius:12px;background:#e1f3ec;color:#1c6756;padding:2px 9px}em.pending{background:#fff0db;color:#8c5016}aside button{width:100%;text-align:left;margin-top:6px}aside small{display:block;color:#465c62;margin:3px 0 10px}output{display:block;margin-top:8px;user-select:all;color:#19505b}footer{margin:22px 0 32px;color:#55696a;font-size:13px}
+@media(max-width:680px){section{grid-template-columns:1fr}nav small{width:100%}}
+</style>
+<main>
+<header><b>记忆核心　/　3.1</b><span>离线查看 · 不保存回执</span></header>
+<h1>本人偏好依据</h1>
+<p>按来源、适用场景和确认状态查看最近四项偏好。页面初次打开只展示虚构示例。</p>
+<details id="editor"><summary>粘贴自己的回执</summary>
+<p>在原群向助手发送“查看我的偏好依据”。复制从“本群本人原话”开始的回执。群内答复对其他群成员可见，请勿公开私密内容。</p>
+<textarea id="input" autocomplete="off" spellcheck="false" aria-label="偏好回执"></textarea>
+<button id="read">读取回执</button> <button id="clear">清空并回到示例</button><output id="error" role="alert"></output>
+</details>
+<nav aria-label="确认状态"><button data-filter="全部">全部</button><button data-filter="已确认">已确认</button><button data-filter="待确认">待确认</button><small id="count" aria-live="polite"></small></nav>
+<section><div id="cards"></div><aside><h2>可用指令</h2><p>点击复制，由本人在原群发送。页面不会代发或修改记忆。</p>
+<button class="cmd">查看我的偏好依据</button><small>核对原话、时间和确认原因。</small>
+<button class="cmd">撤销上次偏好修改</button><small>按真实发生顺序撤销，和页面筛选无关。</small>
+<button class="cmd">暂停我的群印象</button><small>暂停使用和学习本人群偏好。</small>
+<button class="cmd">忘记我的群印象</button><small>停止引用旧印象。原始消息仍在。</small>
+<button class="cmd">恢复我的群印象</button><small>暂停后可以沿用先前偏好。忘记后只从恢复时重新学习。</small>
+<output id="note" aria-live="polite"></output></aside></section>
+<footer>本页只解析当前输入，不读取宿主数据，不验证回执真伪。实际状态以插件在原群的新回执为准。</footer>
+</main>
+<script>
+'use strict'
+const by=id=>document.getElementById(id)
+const demo='本群本人原话 · 北京时间\n2026-01-09 15:30　「我喜欢滑轮鞋」\n待确认 · 仅一次有效自述 · 通用\n2026-01-08 10:25　「以后工作时回复详细一点」\n已确认 · 本人明确表达 · 工作\n2026-01-07 12:15　「我喜欢木版画」\n已确认 · 不同时间的本人原话 · 通用'
+function parse(text){
+ const lines=text.trim().split(/\r?\n/).map(x=>x.trim())
+ if(lines.shift()!=='本群本人原话 · 北京时间')return []
+ if(lines.at(-1)?.startsWith('只列最近四项。'))lines.pop()
+ if(!lines.length||lines.length>8||lines.length%2)return []
+ const result=[]
+ for(let i=0;i<lines.length;i+=2){
+  const m=/^(\d{4}-\d\d-\d\d \d{2}:\d{2})\s+「([^「」<>]{1,64})」$/u.exec(lines[i])
+  const b=/^(已确认|待确认) · (本人明确表达|不同时间的本人原话|仅一次有效自述) · (通用|工作|闲聊)$/u.exec(lines[i+1])
+  if(!m||!b)return []
+  result.push({at:m[1],text:m[2],state:b[1],reason:b[2],area:b[3]})
+ }
+ return result
+}
+let data=parse(demo),source='虚构示例',filter='全部'
+const tag=(type,text,cls='')=>{const e=document.createElement(type);e.textContent=text;e.className=cls;return e}
+function paint(){
+ const rows=data.filter(x=>filter==='全部'||x.state===filter)
+ const box=by('cards');box.replaceChildren()
+ for(const b of document.querySelectorAll('[data-filter]'))b.setAttribute('aria-pressed',String(b.dataset.filter===filter))
+ by('count').textContent=source+'　'+rows.length+' / '+data.length+' 项'
+ for(const r of rows){
+  const a=tag('article',''),head=tag('div','','head')
+  head.append(tag('span',r.area+'　·　'+r.at),tag('em',r.state,r.state==='已确认'?'':'pending'))
+  a.append(head,tag('strong','「'+r.text+'」'),tag('small',r.reason))
+  box.append(a)
+ }
+ if(!rows.length)box.append(tag('article','当前没有符合条件的记录。'))
+}
+for(const b of document.querySelectorAll('[data-filter]'))b.onclick=()=>{filter=b.dataset.filter;paint()}
+for(const b of document.querySelectorAll('.cmd'))b.onclick=async()=>{try{await navigator.clipboard.writeText(b.textContent);by('note').textContent='已复制，尚未发送。'}catch{by('note').textContent=b.textContent}}
+by('read').onclick=()=>{
+ const rows=parse(by('input').value)
+ if(!rows.length){by('error').textContent='未识别完整的回执。请核对原始格式。';return}
+ data=rows;source='回执快照';filter='全部';by('input').value='';by('error').textContent='';by('editor').open=false;paint()
+}
+by('clear').onclick=()=>{data=parse(demo);source='虚构示例';filter='全部';by('input').value='';by('error').textContent='';by('note').textContent='';paint()}
+window.addEventListener('pagehide',()=>by('clear').onclick())
+paint()
+</script>
+</html>

@@ -1,46 +1,27 @@
-// engine/semantic.js —— 本地语义检索服务（2.1.18Extreme · Vulkan 版）
-//
-// 为什么用 worker：
-//   插件的检索链路是同步的（retrieveMemory 返回对象，宿主 hook 直接拼 prompt），
-//   但推理是异步的。查询向量（1 条）用 Atomics.wait 同步取回，耗时取决于设备；
-//   历史事件的向量则走异步后台队列（warm），不阻塞写入、不阻塞检索——
-//   检索时有多少用多少，没有向量的老事件继续走 BM25。
-//
-// 后端选择（engine/embedding.js）：
-//   llama  —— node-llama-cpp + Vulkan（N卡/A卡/i卡通吃；macOS Metal；失败退 CPU）
-//   wasm   —— onnxruntime-web 兜底（旧的小模型）
-//   gateway—— 评测网关税合规路径
-//
-// 降级：worker 起不来 / 模型缺失 / 非 Node 环境 → available() 返回 false，
-//      检索层完全走原来的 BM25 规则，行为与 2.1.17Elite 一致。
-
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { characterFence } from '../src/semantic-bridge.js';
 import { VectorIndex } from './vector-store.js';
 import { createEmbedder, cosine } from './embedding.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DIMS_FALLBACK = 512;
 const CAPACITY = 64;
-// Keep interactive queries behind at most one local background inference.
+
 const WARM_BATCH = 1;
 const MAX_PENDING = 256;
 
-/**
- * 向量索引键：按「文本内容」寻址（sha1 前 16 位）。
- * 原因：回放/bench 的事件 id 是 turn:N:user，不同人物（M01/M02）和不同次运行会撞车；
- * 而向量只取决于文本本身，内容寻址天然去重，重复句只算一次。
- */
 function vectorKey(event) {
   const text = String(event?.text || '');
   return createHash('sha1').update(text).digest('hex').slice(0, 16);
 }
 
 export class SemanticService {
-  constructor({ root, settings = {}, log = () => {} } = {}) {
+  constructor({ root, runtimeRoot = root, settings = {}, log = () => {} } = {}) {
     this.root = root;
+    this.runtimeRoot = runtimeRoot;
     this.log = log;
     this.settings = settings;
     this.embedder = null;
@@ -74,7 +55,7 @@ export class SemanticService {
     const cfg = this.settings?.extreme?.semantic && typeof this.settings.extreme.semantic === 'object' ? this.settings.extreme.semantic : {};
     if (cfg.enabled === false) { this.failed = 'disabled'; return false; }
     try {
-      this.embedder = createEmbedder({ root: this.root, settings: this.settings, log: this.log });
+      this.embedder = createEmbedder({ root: this.runtimeRoot, settings: this.settings, log: this.log });
       if (!this.embedder) { this.failed = 'no-embedder'; return false; }
       this.modelName = (this.embedder.name || 'local') + (this.embedder.backend === 'llama' ? ':token-v2' : '');
       this.backend = this.embedder.backend;
@@ -90,10 +71,10 @@ export class SemanticService {
       this.payload = new Float32Array(new SharedArrayBuffer(this.dims * 4 * CAPACITY));
       const gpuConfig = this.settings?.extreme?.embedding?.gpu;
       this.worker = new Worker(pathToFileURL(path.join(HERE, 'semantic-worker.mjs')), {
-        // 宿主/测试可能用 --input-type=module 启动主进程；worker 以文件加载，不能继承该参数。
+
         execArgv: [],
         workerData: {
-          root: this.root,
+          root: this.runtimeRoot,
           backend: this.backend,
           runtimeEntry: this.embedder.runtimeEntry || '',
           modelPath: this.embedder.modelPath || '',
@@ -129,8 +110,7 @@ export class SemanticService {
         });
         this.worker.once('error', (error) => { clearTimeout(timer); reject(error); });
       });
-      // llama 的维数由模型决定（bge-large 是 1024，bge-small 是 512）。若与初始分配不同，
-      // 重新分配缓冲区并重建索引（索引本身按 dims 失效重建）。
+
       if (Number(ready?.dims) && Number(ready.dims) !== this.dims) {
         this.dims = Number(ready.dims);
         this.payload = new Float32Array(new SharedArrayBuffer(this.dims * 4 * CAPACITY));
@@ -142,6 +122,14 @@ export class SemanticService {
       if (worker!==this.worker || this.failed) throw new Error(this.failed || 'worker stopped');
       this.gpu = ready?.gpu === false || ready?.gpu === 'false' ? 'cpu' : String(ready?.gpu ?? '');
       this.devices = Array.isArray(ready?.devices) ? ready.devices : [];
+      this.tokenizer = ready?.tokenizer ?? null;
+      this.han = ready?.han ? new Set(ready.han) : null;
+      if(this.tokenizer){
+        const t=this.tokenizer;
+        this.log(t.verified
+          ? '[extreme] BGE 分词自检通过，词表 '+t.count+'，CLS 101、SEP 102 各一次，单位向量正常。已核实的兼容提示 '+t.eos+' 条结束标记、'+t.space+' 条解码前导空格。'
+          : '[extreme] BGE 分词输入检查通过，当前模型或解码行为与已核实版本不同，原警告保留。');
+      }
       this.ready = true;
       const gpuText = this.backend === 'llama'
         ? `llama.cpp ${this.gpu === 'vulkan' ? 'Vulkan' : this.gpu === 'metal' ? 'Metal' : this.gpu === 'cuda' ? 'CUDA' : 'CPU'}`
@@ -211,7 +199,6 @@ export class SemanticService {
     }
   }
 
-  /** 把事件加入后台向量队列（幂等，已索引/已排队的跳过）。 */
   warm(events) {
     if (!this.ready || !Array.isArray(events)) return 0;
     let added = 0;
@@ -228,7 +215,6 @@ export class SemanticService {
     return added;
   }
 
-  /** 同步向量化一批事件并写入索引（bench 回放用：保证检索时向量齐全）。 */
   embedNow(events) {
     if (!this.ready || !Array.isArray(events) || !events.length) return 0;
     const missing = [];
@@ -243,7 +229,6 @@ export class SemanticService {
     return missing.length;
   }
 
-  /** 等后台队列清空（回放/测试用；生产不调用）。 */
   async flush(timeoutMs = 120000) {
     const startedAt = Date.now();
     while ((this.warmQueue.length || this.inflight) && Date.now() - startedAt < timeoutMs) {
@@ -254,7 +239,6 @@ export class SemanticService {
     return { warmed: this.warmed, pending: this.warmQueue.length + this.inflight };
   }
 
-  /** 同步向量化查询（只用于 query 单条/少量）。gateway 模式不可同步，返回 null。 */
   embedSync(texts, timeoutMs=120000) {
     if (!this.ready) return null;
     if (this.backend === 'gateway') return null;
@@ -266,7 +250,7 @@ export class SemanticService {
       this.worker.postMessage({ type: 'embed', texts: chunk, control: this.control, payload: this.payload });
       const status = Atomics.wait(this.control, 0, 0, timeoutMs);
       if (status === 'timed-out') {
-        // Late writes belong to this request, never reuse its buffers.
+
         this.queryStats.timedOut++;
         this.control = new Int32Array(new SharedArrayBuffer(4));
         this.payload = new Float32Array(new SharedArrayBuffer(this.dims * 4 * CAPACITY));
@@ -282,23 +266,21 @@ export class SemanticService {
     return out;
   }
 
-  /** 异步向量化（供外部批量用）。非 gateway 时等同同步。 */
   async embedAsync(texts) {
     return this.embedSync(texts);
   }
 
-  /** 向量补召回：只用已就绪的向量；没有的排进后台队列，下次可用。返回 [{event, score}]。 */
   vectorCandidates(events, query, limit = 100) {
     if (!this.ready || !Array.isArray(events) || !events.length || this.backend==='gateway') return [];
     this.queryStats.calls++;
-    const ready = [], missing = [];
+    const ready = [], missing = [],matches=characterFence(query,this.han);
     for (const event of events) {
-      if (!event?.id) continue;
+      if (!event?.id||matches&&!matches(event)) continue;
       const key=vectorKey(event);
       if (this.index.has(key)) ready.push({event,key});
       else if(!this.queued.has(key)) missing.push(event);
     }
-    // A busy group should never block the current query behind its whole archive.
+
     let queryVector;
     if(ready.length && Date.now()>=this.retryAfter) {
       const input=this.queryPrefix ? this.queryPrefix + query : query;
@@ -341,6 +323,7 @@ export class SemanticService {
       backend: this.backend,
       gpu: this.gpu,
       devices: this.devices,
+      tokenizer: this.tokenizer ? {...this.tokenizer} : null,
       dims: this.dims,
       warmed: this.warmed,
       pending: this.warmQueue.length + this.inflight,
@@ -349,17 +332,16 @@ export class SemanticService {
   }
 
   async stop() {
-    try { this.index?.save(); } catch { /* ignore */ }
+    try { this.index?.save(); } catch { }
     const worker=this.worker;
     this.worker=null;
     this.#unavailable(this.failed || 'stopped');
-    try { await worker?.terminate(); } catch { /* ignore */ }
+    try { await worker?.terminate(); } catch { }
   }
 }
 
 let singleton = null;
 
-/** 初始化全局语义服务（index.js setup 调用）。幂等。 */
 export async function initSemantic({ root, settings = {}, log = () => {} } = {}) {
   if (singleton) return singleton;
   singleton = new SemanticService({ root, settings, log });
