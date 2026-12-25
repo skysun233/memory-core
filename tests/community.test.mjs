@@ -14,12 +14,12 @@ const read=p=>JSON.parse(fs.readFileSync(p,'utf8'))
 const cfg=read(path.join(root,'skill.json'))
 test('release metadata, profile viewer and documentation agree',()=>{
  assert.equal(cfg.id,'memory-core')
- assert.equal(cfg.version,'3.1')
- assert.equal(cfg.name,'记忆核心（3.1）')
- assert.equal(read(path.join(root,'package.json')).version,'3.1.0')
+ assert.equal(cfg.version,'3.1.1')
+ assert.equal(cfg.name,'记忆核心（3.1.1）')
+ assert.equal(read(path.join(root,'package.json')).version,'3.1.1')
  for(const file of ['README.md','CHANGELOG.md','profile.html']){
   const body=fs.readFileSync(path.join(root,file),'utf8')
-  assert.match(body,/记忆核心 3\.1\b/u)
+  assert.match(body,/记忆核心 3\.1\.1\b/u)
   assert.doesNotMatch(body,/社区版 3\.[5678]|3\.8\.3-community/u)
  }
 })
@@ -1095,4 +1095,211 @@ check('历史原消息被撤回时不能再借用作品',async()=>{
  assert.equal(plan(c).length,1)
  rows.push({...art.c.triggerEntries[0],revoked:true})
  assert.deepEqual(plan(c),[])
+})
+
+// Runtime-neutral integration via all three standard hooks. Fictional fixtures only.
+const refTurn=async(k,text,age,opts={},recent=[],meta={})=>{
+ const actor=member('focus-'+ ++seq,'A',text,age,opts)
+ const c={chatKey:'group:'+k,triggerEntries:[actor],sessionId:'test-'+seq,store:{recent:()=>recent},messages:[],assistantNames:['纸鸢'],...meta}
+ await p.hooks['before-context'](c)
+ await p.hooks['before-llm-messages'](c)
+ return {...c,output:c.messages.map(r=>r.content).join('\n')}
+}
+async function series(k,items){
+ const rows=[]
+ for(const [s,t,o={}] of items){
+  const c=await refTurn(k,s,t,o,rows)
+  rows.push(c.triggerEntries[0])
+ }
+ return rows
+}
+for(const [i,text] of ['我家纸鸢改了排版','我让助手整理了文件','我的机器人会编织','她家的助手来了','昨天纸鸢帮我画了张地图','另一只纸鸢','别人家的机器人','我这边的助手用旧版'].entries()){
+ check('实例归属和明确点名分别核对 '+i,async()=>{
+  const a=await refTurn('quiet-'+i,text,15)
+  assert.match(a.output,/其他实例|这是转述/)
+  assert.equal(p.checkMemoryDraft(a,'我写的'),false)
+  const x=await refTurn('ask-'+i,text,14,{atMe:true})
+  assert.match(x.output,/其他实例|这是转述/)
+  assert(p.checkMemoryDraft(x,'我觉得可以换种做法。'))
+  assert(!p.checkMemoryDraft(x,'是我写的呀。'))
+  assert(p.checkMemoryDraft(x,'不是我写的。'))
+ })
+}
+check('实例归属只看宿主核实的发言标识，显示名不起作用',async()=>{
+ const opts={assistantOwnerId:'A'}
+ const a=await refTurn('owner','我家纸鸢画好了',10,{},[],opts)
+ assert.doesNotMatch(a.output,/其他实例/)
+ const b=await refTurn('owner','我家纸鸢画好了',5,{senderId:'B',senderName:'A'},[],opts)
+ assert.match(b.output,/其他实例/)
+ const d=await refTurn('owner','别人家的纸鸢画好了',4,{},[],opts)
+ assert.match(d.output,/其他实例/)
+})
+check('实例名称变化会让旧草稿失效',async()=>{
+ const x=await refTurn('rename','我的纸鸢很勤快',5,{atMe:true})
+ assert(p.checkMemoryDraft(x,'那挺好。'))
+ x.assistantNames=['风筝']
+ assert(!p.checkMemoryDraft(x,'那挺好。'))
+})
+check('有人主动问意见时不替别的助手认领工作',async()=>{
+ const a=await refTurn('opinion','我家助手画完了，你怎么看？',9)
+ assert(p.checkMemoryDraft(a,'我会试试浅绿色。'))
+ assert(!p.checkMemoryDraft(a,'是我画的。'))
+})
+check('转述延续要看同一位发言人，撤回后停止投递',async()=>{
+ const k='pronoun',rows=await series(k,[['我家纸鸢画了一只鸟',110],['我想看看',55,{senderId:'B'}]])
+ const x=await refTurn(k,'她又画了一只',8,{atMe:true},rows)
+ assert.match(x.output,/其他实例/)
+ assert(p.checkMemoryDraft(x,'两只了。'))
+ const y=await refTurn(k,'她又画了一只',5,{senderId:'C'},rows)
+ assert.doesNotMatch(y.output,/其他实例/)
+ rows[0].recalled=true
+ assert(!p.checkMemoryDraft(x,'两只了。'))
+})
+for(const [i,extra] of [[0,{chatKey:'group:unrelated'}],[1,{withdrawn:true}],[2,{fromAgent:true}],[3,{anonymous:true}],[4,{authorConflict:true}],[5,{noDialogue:true}],[6,{editedAt:now}],[7,{private:true}],[8,{addressedElsewhere:true}],[9,{noMemory:true}]]){
+ check('不可靠的对象线索不能跨轮使用 '+i,async()=>{
+  const k='untrusted-'+i,r=await series(k,[['我的助手擅长木工',55]])
+  Object.assign(r[0],extra)
+  const x=await refTurn(k,'她还喜欢陶艺',8,{atMe:true},r)
+  assert.doesNotMatch(x.output,/其他实例/)
+ })
+}
+check('换话题和超过时间窗都清空代词指向',async()=>{
+ const k='cut',rows=await series(k,[['我的助手画好了',220]])
+ assert.doesNotMatch((await refTurn(k,'她又画了',5,{},rows)).output,/其他实例/)
+ rows.push(...await series(k,[['我家助手读完了',40],['换个话题',28]]))
+ assert.doesNotMatch((await refTurn(k,'她又画了',1,{},rows)).output,/其他实例/)
+})
+check('只沿用插件版本数字，不借其他人的数字猜型号或安装顺序',async()=>{
+ const k='software',r=await series(k,[['记忆插件准备升级',145],['我用的是 1.8.2',93],['群文件是 2.2',70,{senderId:'B'}]])
+ const x=await refTurn(k,'我用的是那一版',10,{},r)
+ assert.match(x.output,/记忆插件/)
+ assert.match(x.output,/本轮发言人.{0,10}1\.8\.2/)
+ assert.match(x.output,/其他成员.{0,10}2\.2.{0,6}群文件/)
+ assert(!p.checkMemoryDraft(x,'从 1.8.2 直接跳到 2.2 了'))
+ assert(p.checkMemoryDraft(x,'这两个版本可能来自不同分支。'))
+ r[1].revoked=true
+ assert(!p.checkMemoryDraft(x,'我再看看。'))
+})
+check('通用指代不从无关历史补全',async()=>{
+ const k='pointer'
+ await turn(k,'那一版课表改成蓝色了吗',240)
+ const x=await refTurn(k,'就是那一版',4)
+ assert.match(x.output,/版本指代缺少可靠依据/)
+ assert.doesNotMatch(x.output,/课表/)
+})
+for(const [i,t] of ['游戏版本 2.3','今天花了 2.5 元','GPT-5.2','手机 6.5 英寸','气温 2.4℃'].entries()){
+ check('其他数字不继承插件版本 '+i,async()=>{
+  const k='other-number-'+i,r=await series(k,[['记忆插件升级到 2.1',75]])
+  assert.doesNotMatch((await refTurn(k,t,5,{},r)).output,/当前话题是记忆插件/)
+ })
+}
+check('复读后单独唤名与正常复读分开判断',async()=>{
+ const k='repetition',t='风起了',rows=await series(k,[['B',32],['C',25],['D',17]].map(([senderId,age])=>[t,age,{senderId}]))
+ const x=await refTurn(k,'纸鸢呢',6,{},rows)
+ assert.match(x.output,/单独呼唤/)
+ assert(!p.checkMemoryDraft(x,t))
+ assert(p.checkMemoryDraft(x,'在呢'))
+ assert.doesNotMatch((await refTurn(k,t,4,{},rows)).output,/单独呼唤/)
+})
+check('同一人重复三次不算多人复读',async()=>{
+ const k='repeat-alone',r=await series(k,[['天气好',36],['天气好',24],['天气好',16]])
+ assert.doesNotMatch((await refTurn(k,'纸鸢呢',4,{},r)).output,/单独呼唤/)
+})
+check('已送达的唯一片段可在重启后按原话找回，改收件人或撤回后无效',async()=>{
+ const k='quote-fragment',c=await turn(k,'用哪种颜料画星空',200)
+ const z=await send(c,'拿青金蓝做底色。',191)
+ await reload()
+ const r=[c.triggerEntries[0]]
+ const x=await refTurn(k,'你以前说过青金蓝做底色吗？',42,{},r)
+ assert.match(x.output,/拿青金蓝做底色/)
+ assert(p.checkMemoryDraft(x,'提过。'))
+ const b=await refTurn(k,'你以前说过青金蓝做底色吗？',22,{senderId:'B'},r)
+ assert.doesNotMatch(b.output,/拿青金蓝做底色/)
+ r.push({senderId:'self',self:true,mid:z.messageId,text:z.text,ts:z.at,revoked:true})
+ assert(!p.checkMemoryDraft(x,'提过。'))
+})
+check('两个片段都匹配时不任选其一',async()=>{
+ const k='duplicate-quote'
+ for(const [s,t,age] of [['去看什么','看看紫色风铃吧',200],['再想一个','买串紫色风铃吧',100]])await send(await turn(k,s,age),t,age-5)
+ const x=await refTurn(k,'你以前说过紫色风铃吗？',4)
+ assert.match(x.output,/没有唯一/)
+ assert.doesNotMatch(x.output,/看看紫色|买串紫色/)
+})
+const gameRows=async k=>series(k,[['海龟汤我来主持',130,{senderId:'D'}],['纸船是不是蓝色的？',75,{senderId:'B',mid:'ask-blue'}],['不是',40,{senderId:'D',replyMessageId:'ask-blue'}]])
+check('同局多成员问答只接有明确引用的出题人判断',async()=>{
+ const k='play',r=await gameRows(k)
+ const x=await refTurn(k,'纸船是不是蓝色的？',8,{},r)
+ assert.match(x.output,/出题人当时的引用回答为「不是」/)
+ assert(p.checkMemoryDraft(x,'这条已经被否定过了。'))
+ r[1].withdrawn=true
+ assert(!p.checkMemoryDraft(x,'这条已经被否定过了。'))
+})
+for(const [i,patch] of [{senderId:'C'},{replyMessageId:null},{fromAgent:true},{recalled:true},{replyMessageId:'other'}].entries()){
+ check('游戏链缺少有效依据则不提供答案 '+i,async()=>{
+  const k='unlinked-'+i,r=await gameRows(k)
+  Object.assign(r[2],patch)
+  assert.doesNotMatch((await refTurn(k,'纸船是不是蓝色的？',8,{},r)).output,/出题人当时的引用回答/)
+ })
+}
+check('游戏结束后不沿用上一局答案',async()=>{
+ const k='ended',r=await gameRows(k)
+ r.push(...await series(k,[['本局结束',30,{senderId:'D'}]]))
+ assert.doesNotMatch((await refTurn(k,'纸船是不是蓝色的？',8,{},r)).output,/出题人当时的引用回答/)
+})
+check('感叹、推理、猜想分别标明语气',()=>{
+ assert.equal(evidenceType('我的天啊！'),'即兴感叹')
+ assert.equal(evidenceType('海龟汤里的凶手是厨师吗'),'游戏内设定或猜想')
+ assert.equal(evidenceType('我怀疑是大雨'),'猜测或假设')
+})
+
+check('宿主混入其他群的触发消息时跳过存储与草稿',async()=>{
+ const k='wrong-key'
+ await turn(k,'风筝做好了',24)
+ const t=await refTurn(k,'我喜欢纸花',12,{chatKey:'group:away'})
+ assert(!events(k).some(e=>e.text==='我喜欢纸花'))
+ assert(!p.checkMemoryDraft(t,'收到。'))
+})
+check('近期历史里显式属于其他会话的自述不入库',async()=>{
+ const k='wrong-history'
+ const rows=[member('not-here','B','我喜欢蓝色贝壳',36,{chatKey:'group:different'})]
+ await refTurn(k,'我手里的纸船',2,{},rows)
+ assert(!events(k).some(e=>e.text==='我喜欢蓝色贝壳'))
+})
+check('最近原话限定半小时，不能把昨日回复当成刚刚说的',async()=>{
+ const k='quote-range'
+ await send(await turn(k,'应该用哪个颜色',90000),'试试雪青色颜料。',89995)
+ const x=await refTurn(k,'你刚才说过雪青色颜料吗？',5)
+ assert.match(x.output,/没有唯一/)
+ assert.doesNotMatch(x.output,/试试雪青/)
+})
+check('版本号话题已被纠正时取消投递',async()=>{
+ const k='version-follow',r=await series(k,[['记忆插件更新',110],['旧版是 1.2',70]])
+ const x=await refTurn(k,'我用的是那一版',10,{},r)
+ assert(p.checkMemoryDraft(x,'我去核对版本。'))
+ r.push(member('fix','A','说错了，换个话题',2))
+ assert(!p.checkMemoryDraft(x,'我去核对版本。'))
+})
+check('明确回复不能把另一实例说的事情说成自己的',async()=>{
+ const k='talking-about',x=await refTurn(k,'纸鸢，我家助手画了幅画，你怎么看？',9)
+ assert.equal(p.groupAudience(x),'name')
+ assert(!p.checkMemoryDraft(x,'原来是我画的'))
+ assert(p.checkMemoryDraft(x,'我想先看看构图。'))
+})
+check('游戏答案准备好之后出现结束标记，取消旧稿',async()=>{
+ const k='game-stale',r=await gameRows(k)
+ const x=await refTurn(k,'纸船是不是蓝色的？',8,{},r)
+ assert.match(x.output,/出题人当时的引用回答/)
+ r.push(member('end','D','本局结束',1))
+ assert(!p.checkMemoryDraft(x,'回答是反面的。'))
+})
+check('多人复读过期不会干扰下一轮单独呼唤',async()=>{
+ const k='old-chorus',r=await series(k,['B','C','D'].map((senderId,i)=>['开窗了',98-i,{senderId}]))
+ const x=await refTurn(k,'纸鸢呢',2,{},r)
+ assert.equal(p.groupAudience(x),'name')
+ assert.doesNotMatch(x.output,/单独呼唤/)
+})
+check('同一句个人归属表达保留各自消息来源',async()=>{
+ const k='identity-entry'
+ await series(k,[['我家助手会下棋',30],['我家助手会下棋',25,{senderId:'B'}]])
+ assert.equal(new Set(events(k).filter(e=>e.text==='我家助手会下棋').map(e=>e.speakerId)).size,2)
 })

@@ -1,3 +1,4 @@
+import {referenceFocus,acceptReference,externalExcerpt} from './src/bridge/references.mjs'
 import {groupGuidance} from './src/bridge/context.mjs';
 import {continuity,good,greeting,work,fault} from './src/bridge/continuity.mjs'
 import {observePhotos,photoTurn,savePhotoLink,signal,readPlan} from './src/bridge/photos.mjs'
@@ -38,7 +39,7 @@ function pinContext(ctx,key,actor,scope,selection,resolve){
   }
  }
  const ref=signal(actor),session=ctx.sessionId,gen=setupGeneration,started=Date.now(),target=store
- const stamp=x=>JSON.stringify([x?.kind,x?.plan,x?.hint,x?.prompt,x?.used?.map(e=>e.id)])
+ const stamp=x=>JSON.stringify([x?.kind,x?.plan,x?.hint,x?.prompt,x?.proof,x?.used?.map(e=>e.id)])
  const initial=stamp(selection)
  const verify=current=>{
   if(gen!==setupGeneration||store!==target||current.sessionId!==session||current.chatKey!==key||current.triggerEntries?.length!==1||
@@ -72,7 +73,7 @@ export function checkMemoryDraft(ctx,draft){
   }
   try{
     const check=ctx?.messages&&pendingDrafts.get(ctx.messages)
-    const valid=!!check&&check(ctx)
+    const valid=!!check&&check(ctx,draft)
     if(trial&&ctx?.messages)recordTrial('复查',{round:rounds.get(ctx.messages),state:valid?'通过':'已失效'})
     return valid
   }catch{return false}
@@ -334,7 +335,8 @@ function writeInbound(target, chatKey, entry, turn, minimumWeight, groupLesson, 
     details = { ...details, kind: KIND.STATEMENT, weight: WEIGHT.IMPORTANT, factId: null, factValue: undefined,
       tags: ['群内互动'], groupLesson };
   }
-  const transient=recallControl(body)?'boundary':transientSignal(body,details.factId||details.profile||personal);
+  const mode=group&&evidenceType(body)
+  const transient=recallControl(body)?'boundary':mode==='游戏内设定或猜想'?'uncertain':mode==='即兴感叹'?'moment':transientSignal(body,details.factId||details.profile||personal);
   const denyAddress=personal?.kind==='address' && personal.denied;
   if(transient && !(transient==='boundary' && denyAddress)){
     const unreliable=transient==='uncertain'||transient==='indirect';
@@ -358,7 +360,7 @@ function writeInbound(target, chatKey, entry, turn, minimumWeight, groupLesson, 
 
     ...(verdict.untrusted ? { tags: [...(details.tags ?? []), '不可信资料'] } : {}),
     sourceId,
-    preserveImportedSource: group && (candidate(body)||!!recallControl(body)),
+    preserveImportedSource: group && (candidate(body)||!!recallControl(body)||entry.replyMessageId!=null||/(?:我|咱)(?:们)?(?:家|的|这边|让|自己)/u.test(body)),
     sourceOrder: group ? entry.id : undefined,
     groupBody: group && body !== text ? body : undefined, deferGroupTrim,
   });
@@ -391,7 +393,7 @@ function groupSpeaker(entries) {
 function recentGroupHistory(ctx, chatKey, limit = 512, offset = 0) {
   try {
     const result = ctx.store?.recent?.(chatKey, { limit, includeSelf: true, ...(offset ? { offset } : {}) });
-    if (Array.isArray(result)) return result;
+    if (Array.isArray(result)) return result.filter(r=>r&&(!r.chatKey||r.chatKey===chatKey));
   } catch { }
   return [];
 }
@@ -714,6 +716,10 @@ export const hooks = {
     if (!key || !store) return;
     const entries = Array.isArray(ctx.triggerEntries) ? ctx.triggerEntries : [];
     if (key.startsWith('group:')) {
+      if(entries.some(e=>e?.chatKey&&e.chatKey!==key)){
+        triggers.delete(ctx.sessionId)
+        return
+      }
       const { written, recalled, parents } = collectGroupInbound(ctx, key, entries);
       store.decayChat(key);
       contextMapSet(triggers, ctx.sessionId, { key, entries, recalled, parents });
@@ -751,6 +757,7 @@ export const hooks = {
     triggers.delete(ctx.sessionId);
     const inbound = entries.filter((entry) => !isSelfEntry(entry) && typeof entry?.text === 'string');
     const group = key.startsWith('group:');
+    if(group&&entries.some(e=>e?.chatKey&&e.chatKey!==key))return;
     const only=entries.length===1&&entries[0];
     const photoOnly=group&&photosEnabled&&only&&!isSelfEntry(only)&&!only.recalled&&only.senderId&&only.mid!=null&&
       only.text==null&&(only.images?.length||only.imageCount||only.replyMessageId);
@@ -814,6 +821,8 @@ export const hooks = {
       if(photo)return photo;
       if(!reviewEnabled)return null;
       if(!groupText(r)&&r.atMe&&r.replyMessageId==null)return {isolate:true,hint:'这次只是点名。自然应声，不主动报告任务进度。'};
+      const focus=event&&referenceFocus(c,r,target,key,s,route)
+      if(focus)return focus
       const episode=event&&!preference&&episodeTurn(target,key,r,query,s,c,isRecallQuestion(query)||query.length>8?recallBudget:charBudget,flags)
       if(episode)return episode
       const previous=continuity(target,key,r,query,s,c,recallBudget);
@@ -831,7 +840,7 @@ export const hooks = {
 
     if(group&&only&&latest&&reviewEnabled){
       const check=pendingDrafts.get(ctx.messages),stamp=turnStamp(latest)
-      if(check)pendingDrafts.set(ctx.messages,c=>draftCurrent(c,stamp,route)&&check(c))
+      if(check)pendingDrafts.set(ctx.messages,(c,draft)=>draftCurrent(c,stamp,route)&&check(c)&&acceptReference(focused,draft))
       const note=!management&&good(latest)&&perspective(latest,route)
       if(note)focused={...focused,hint:[focused?.hint,note].filter(Boolean).join(' ')}
     }
@@ -856,6 +865,7 @@ export const hooks = {
       if(exchange && (store!==target || !safeTrigger(latest) || !confirmExchange(target,key,query,
         {...options,budget:options.maxChars},{prompt,used})))return;
       if (!prompt || generation !== setupGeneration) return;
+      if(group&&reviewEnabled&&!isRecallQuestion(query)&&externalExcerpt(ctx,used,target,key))return
       const kinds=group?[...new Set((used||[]).map(e=>evidenceType(e.text)).filter(Boolean))]:[]
       const caution=kinds.length?'历史摘录可能含'+kinds.join('、')+'，核对原作者，不能当作已确认事实。\n':''
       const block = asMemoryContext(caution+prompt);

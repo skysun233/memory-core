@@ -1,14 +1,20 @@
-# 记忆核心 3.1
+# 记忆核心 3.1.1
 
 适用于 QQ Agent 插件 API v1，插件标识为 `memory-core`。群里几个人同时发言时，插件结合点名、引用和近期对话，帮助助手判断该接哪一句。成员可以追问同群已送达的作品，也可以按指定顺序比较多张图片。
 
-[下载完整安装包](https://github.com/skysun233/memory-core/releases/download/v3.1/memory-core-3.1-full.zip) · [发布页与校验值](https://github.com/skysun233/memory-core/releases/tag/v3.1) · [更新说明](CHANGELOG.md) · [许可](LICENSE)
+[下载完整安装包](https://github.com/skysun233/memory-core/releases/download/v3.1.1/memory-core-3.1.1-full.zip) · [发布页与校验值](https://github.com/skysun233/memory-core/releases/tag/v3.1.1) · [更新说明](CHANGELOG.md) · [许可](LICENSE)
+
+## 从 3.1 升级
+
+见 [从 3.1 到 3.1.1 的完整更新清单](CHANGELOG.md)。重点包括实例归属、版本指代、原话片段、多人推理、感叹和复读后的单独呼唤。继续使用原插件标识、三个标准钩子和原有 v2 存储。升级步骤见下方手动安装。
+
+群聊可选传入 `ctx.assistantNames` 和 `ctx.assistantOwnerId`。前者是本实例的称呼数组，后者由宿主从已核实的协议身份提供，使用非空字符串。没有可靠归属标识时请省略。两者都不作为权限依据。保留 `groupReplyReview` 并传入实际草稿文本，才能在投递前拦截明显的冒认和复读。
 
 ## 从 3.0Elite 升级
 
-3.1 采用社区版的群聊、偏好和作品回看实现，继续读取 v2 格式的本地记忆库。请先备份，使用空目录安装。已有定制接入的使用者请对照下文重新核对钩子、图片权限和投递回执。
+3.1.1 采用社区版的群聊、偏好和作品回看实现，继续读取 v2 格式的本地记忆库。请先备份，使用空目录安装。已有定制接入的使用者请对照下文重新核对钩子、图片权限和投递回执。
 
-3.1 保留了主分支的八层星图和记忆健康检查。打开 `viz.html` 导入数据副本，即可在本机筛选各层记录。旧版独立的对话、关心提示和分层召回接口已由新版群聊流程替换。直接引用旧内部模块的宿主请先保留 [3.0Elite 发行包](https://github.com/skysun233/memory-core/releases/tag/v3.0Elite)。此前的[实现、文档与配套测试](https://github.com/skysun233/memory-core/tree/v3.0Elite)可通过旧标签查阅。
+3.1.1 保留了主分支的八层星图和记忆健康检查。打开 `viz.html` 导入数据副本，即可在本机筛选各层记录。旧版独立的对话、关心提示和分层召回接口已由新版群聊流程替换。直接引用旧内部模块的宿主请先保留 [3.0Elite 发行包](https://github.com/skysun233/memory-core/releases/tag/v3.0Elite)。此前的[实现、文档与配套测试](https://github.com/skysun233/memory-core/tree/v3.0Elite)可通过旧标签查阅。
 
 **安装用完整安装包。** 它包含本地语义模型、运行库、插件代码和词典。源码包便于审阅和做离线测试，省去了运行库，两个包无须叠加安装。需要自备宿主和聊天模型。
 

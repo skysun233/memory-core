@@ -1,10 +1,10 @@
 {
   "id": "memory-core",
-  "name": "记忆核心（3.1）",
-  "version": "3.1",
+  "name": "记忆核心（3.1.1）",
+  "version": "3.1.1",
   "apiVersion": 1,
   "category": "memory",
-  "description": "本地记忆和语义检索。按成员核对历史问答和图片来源，支持多人接话、偏好管理、经历回顾、作品回看、按序比图及投递前复查。",
+  "description": "本地记忆和语义检索。按成员核对历史问答和图片来源，区分不同助手的经历与版本话题，支持多人接话、偏好管理、经历回顾、作品回看、按序比图及投递前复查。",
   "author": "memory-core",
   "enabledByDefault": true,
   "settings": {
