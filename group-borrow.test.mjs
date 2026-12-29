@@ -43,14 +43,14 @@ test('群聊问「忌口」时复合偏好两条都在，且健康原因一并�
   assert.match(result.prompt || '', /胃不好/);
 });
 
-test('「谁说以后叫他星星？」能取到称呼约定的原话', () => {
+test('「谁说以后叫他泡泡？」能取到称呼约定的原话', () => {
   const s = store();
   const key = 'group:2';
-  add(s, key, '以后叫我Marina就行。', { who: 'Marina', speakerId: 'u_sel', minute: 0 });
-  add(s, key, '以后叫我星星就行。', { who: '小杉', speakerId: 'u_star', minute: 1 });
-  const result = retrieve(s, key, '谁说以后叫他星星？', { speakerId: 'u_other', mode: 'explicit' });
-  assert.match(result.prompt || '', /小杉[^\n]*星星/);
-  assert.doesNotMatch(result.prompt || '', /Marina/);
+  add(s, key, '以后叫我Sample就行。', { who: 'Sample', speakerId: 'u_sel', minute: 0 });
+  add(s, key, '以后叫我泡泡就行。', { who: '小杉', speakerId: 'u_bubble', minute: 1 });
+  const result = retrieve(s, key, '谁说以后叫他泡泡？', { speakerId: 'u_other', mode: 'explicit' });
+  assert.match(result.prompt || '', /小杉[^\n]*泡泡/);
+  assert.doesNotMatch(result.prompt || '', /Sample/);
 });
 
 test('「周四下午谁和谁过PPT？」把提问句和回答一起交给模型', () => {
@@ -64,13 +64,13 @@ test('「周四下午谁和谁过PPT？」把提问句和回答一起交给模�
   assert.match(result.prompt || '', /PPT/i);
 });
 
-test('「谁净高162穿靴168？」按数字命中介绍句，答出被介绍的人', () => {
+test('「谁净高171穿靴176？」按数字命中介绍句，答出被介绍的人', () => {
   const s = store();
   const key = 'group:4';
-  add(s, key, '净高 162cm，穿厚底靴接近 168cm。', { who: '龙娘', speakerId: 'u_long', minute: 0 });
-  add(s, key, '梦的种族是猫娘，家猫系。', { who: '龙娘', speakerId: 'u_long', minute: 1 });
-  const result = retrieve(s, key, '谁净高162穿靴168？', { speakerId: 'u_other', mode: 'explicit' });
-  assert.match(result.prompt || '', /龙娘[^\n]*162/);
+  add(s, key, '净高 171cm，穿厚底靴接近 176cm。', { who: '小枫', speakerId: 'u_maple', minute: 0 });
+  add(s, key, '晴的角色是巡林员，擅长寻路。', { who: '小枫', speakerId: 'u_maple', minute: 1 });
+  const result = retrieve(s, key, '谁净高171穿靴176？', { speakerId: 'u_other', mode: 'explicit' });
+  assert.match(result.prompt || '', /小枫[^\n]*171/);
 });
 
 test('泛问「堂弟今年什么事」按信息量选到高考，而不是「我在路上」', () => {
@@ -96,9 +96,9 @@ test('群聊检索不再轻易返回空 prompt：无记录时给「查无记录�
   const s = store();
   const key = 'group:6';
   add(s, key, '今天天气不错。', { who: '甲', speakerId: 'u_a', minute: 0 });
-  add(s, key, '嗯嗯。', { who: '梦', speakerId: 'u_meng', minute: 1 });
+  add(s, key, '嗯嗯。', { who: '晴', speakerId: 'u_sunny', minute: 1 });
   // 问别人的年龄：没有记录 → 明确提示不知道，避免模型面向空白编造
-  const other = retrieve(s, key, '梦的年龄是多少？', { speakerId: 'u_b', mode: 'explicit' });
+  const other = retrieve(s, key, '晴的年龄是多少？', { speakerId: 'u_b', mode: 'explicit' });
   assert.match(other.prompt || '', /没有|不知道/);
   // 问自己的资料：保持原有克制（不塞提示文字）
   const own = retrieve(s, key, '我生日是哪一天？', { speakerId: 'u_a', mode: 'explicit' });
@@ -109,11 +109,11 @@ test('群聊发言人只给昵称时按昵称反查真实 senderId', () => {
   const s = store();
   const key = 'group:7';
   add(s, key, '我不吃海鲜。', {
-    who: 'ᝰMarina※', speakerId: '1000000001', kind: KIND.FACT,
-    factId: '1000000001:preference:吃:海鲜', factValue: '不喜欢海鲜', weight: WEIGHT.IMPORTANT, minute: 0,
+    who: 'ᝰSample※', speakerId: '10101', kind: KIND.FACT,
+    factId: '10101:preference:吃:海鲜', factValue: '不喜欢海鲜', weight: WEIGHT.IMPORTANT, minute: 0,
   });
-  const result = retrieve(s, key, '我喜欢吃什么？', { speakerId: 'Marina', mode: 'explicit' });
-  assert.match(result.prompt || '', /Marina[^\n]*海鲜/);
+  const result = retrieve(s, key, '我喜欢吃什么？', { speakerId: 'Sample', mode: 'explicit' });
+  assert.match(result.prompt || '', /Sample[^\n]*海鲜/);
 });
 
 test('「二姑一开始说的是哪天」沿改口链给出最早值', () => {

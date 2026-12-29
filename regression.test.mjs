@@ -35,7 +35,7 @@ test('不同偏移的会话按各自日历过午夜，UTC 瞬间和无偏移的�
   assert.equal(civilDate(instant).getDate(), new Date(instant).getDate());
 });
 
-test('QQ 私聊的跨年预约重启后仍在原会话当地到期，同一时刻另一私聊不会收到', async (t) => {
+test('单人会话的跨年预约重启后仍在原会话当地到期，同一时刻另一私聊不会收到', async (t) => {
   const folder = fs.mkdtempSync(path.join(here, '.test-private-clock-'));
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
   fs.cpSync(path.join(here, 'src'), path.join(folder, 'src'), { recursive: true });
@@ -878,12 +878,12 @@ test('群里同名复读仍保留两个发言人，称呼按本人最近更新',
   add(store, group, '以后叫我团团。', { at: date(12), speakerId: 'a', who: '橘子' });
   add(store, group, '以后叫我团团。', { at: date(12), speakerId: 'b', who: '橘子' });
   assert.equal(store.eventsForChat(group, { now }).length, 2);
-  add(store, group, '现在改叫我星星。', { at: date(14), sourceOrder: 17, speakerId: 'a', who: '橘子' });
+  add(store, group, '现在改叫我泡泡。', { at: date(14), sourceOrder: 17, speakerId: 'a', who: '橘子' });
   add(store, group, '以后叫我小舟。', { at: date(14), sourceOrder: 18, speakerId: 'a', who: '橘子' });
   add(store, group, '橘子说：以后叫我方糖。', { at: date(15), speakerId: 'b', who: '橘子' });
   const a = retrieve(store, group, '你还记得该怎么称呼我吗？', { speakerId: 'a', mode: 'ambient' });
   assert.match(a.prompt, /小舟/);
-  assert.doesNotMatch(a.prompt, /团团|星星|方糖/);
+  assert.doesNotMatch(a.prompt, /团团|泡泡|方糖/);
   assert.equal(retrieve(store, group, '橘子的昵称是什么？', { speakerId: 'c' }).prompt, null);
   const b = retrieve(store, group, '我叫什么？', { speakerId: 'b' });
   assert.match(b.prompt, /团团/);

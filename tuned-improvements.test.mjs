@@ -116,8 +116,8 @@ test('群聊纯占位消息识别：图片/表情/拍一拍不入记忆，带正
   assert.equal(isPlaceholderOnly('[表情264]'), true);
   assert.equal(isPlaceholderOnly('[语音]'), true);
   assert.equal(isPlaceholderOnly('[动画表情]'), true);
-  assert.equal(isPlaceholderOnly('[拍一拍] 小树(QQ:1000000002) 拍了拍 我'), true);
-  assert.equal(isPlaceholderOnly('拍一拍ᝰmarinaqq1000000001拍了拍我'), true);
+  assert.equal(isPlaceholderOnly('[拍一拍] 小树(QQ:10101) 拍了拍 我'), true);
+  assert.equal(isPlaceholderOnly('拍一拍ᝰsampleqq10101拍了拍我'), true);
   assert.equal(isPlaceholderOnly('  [图片]  '), true);
   // 带人写内容的、裸词、正常句子都不能误伤
   assert.equal(isPlaceholderOnly('[图片] 这张拍得真好'), false);
@@ -176,15 +176,15 @@ test('群聊按天汇总：昨晚只取昨天傍晚，今天话题不混入；�
   todayNoon.setHours(11, 0, 0, 0);
   s.add(key, { at: morning.getTime(), text: '昨天上午在聊露营装备，老张说帐篷漏雨。', who: '老张', speakerId: 'a', kind: KIND.STATEMENT });
   s.add(key, { at: evening.getTime(), text: '昨晚八点大家在聊露营路线和帐篷。', who: '小乙', speakerId: 'b', kind: KIND.STATEMENT });
-  s.add(key, { at: todayNoon.getTime(), text: '今天中午在聊人设删减和文字6文字7。', who: '梦', speakerId: 'c', kind: KIND.STATEMENT });
+  s.add(key, { at: todayNoon.getTime(), text: '今天中午在聊手工拼图和底板6底板7。', who: '晴', speakerId: 'c', kind: KIND.STATEMENT });
   const r = retrieve(s, key, '昨天晚上群里说什么了', { speakerId: 'asker', mode: 'explicit', now: localNow.getTime() });
   assert.match(r.prompt, /露营路线/);
-  assert.doesNotMatch(r.prompt, /人设删减|文字6/);
+  assert.doesNotMatch(r.prompt, /手工拼图|底板6/);
   assert.doesNotMatch(r.prompt, /昨天上午/);
   const bare = retrieve(s, key, '昨晚群里聊了什么', { speakerId: 'asker', mode: 'explicit', now: localNow.getTime() });
   assert.match(bare.prompt, /露营路线/, '「昨晚」不带「天」也要识别为昨天');
   const today = retrieve(s, key, '今天群里聊了什么', { speakerId: 'asker', mode: 'explicit', now: localNow.getTime() });
-  assert.match(today.prompt, /人设删减/);
+  assert.match(today.prompt, /手工拼图/);
   assert.doesNotMatch(today.prompt, /露营路线/);
   const empty = retrieve(s, 'group:empty-day', '昨晚群里聊了什么', { speakerId: 'asker', mode: 'explicit', now: localNow.getTime() });
   assert.match(empty.prompt, /没有群聊记录|没有可查/);

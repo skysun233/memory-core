@@ -39,6 +39,7 @@ export class SemanticService {
     this.started = false;
     this.index = null;
     this.warmQueue = [];
+    this.warmChecks = new Map();
     this.queued = new Set();
     this.inflight = 0;
     this.warmed = 0;
@@ -155,6 +156,7 @@ export class SemanticService {
     this.inflight=0;
     this.warmQueue.length=0;
     this.queued.clear();
+    this.warmChecks.clear();
     this.queryCache.clear();
   }
 
@@ -164,7 +166,7 @@ export class SemanticService {
       return;
     }
     if (message?.type === 'warm-error') {
-      for (const id of message.ids || []) this.queued.delete(id);
+      for (const id of message.ids || []) { this.queued.delete(id); this.warmChecks.delete(id); }
       this.inflight=Math.max(0,this.inflight-(message.ids?.length || 0));
       this.lastError=message.error;
       this.#drain();
@@ -175,31 +177,48 @@ export class SemanticService {
     try {
       const flat = new Float32Array(data);
       for (let i = 0; i < ids.length; i += 1) {
+        if (!this.#stillVisible(ids[i])) continue;
         this.index.put(ids[i], flat.subarray(i * this.dims, (i + 1) * this.dims));
         this.warmed += 1;
       }
-      if (this.warmed % 512 === 0) this.index.save();
+      if (this.warmed && this.warmed % 512 === 0) this.index.save();
     } catch (error) {
       this.log(`[extreme] 向量回写失败：${error?.message ?? error}`);
     }
-    for (const id of ids) this.queued.delete(id);
+    for (const id of ids) { this.queued.delete(id); this.warmChecks.delete(id); }
     this.inflight = Math.max(0, this.inflight - ids.length);
     this.#drain();
+  }
+
+  #stillVisible(key) {
+    const guard=this.warmChecks.get(key);
+    if (!guard) return true;
+    try { return guard()===true; } catch { return false; }
+  }
+
+  hasVector(event) {
+    const key=vectorKey(event);
+    return this.queued.has(key)||!!this.index?.has(key);
   }
 
   #drain() {
     if (!this.ready) return;
     while (this.inflight < WARM_BATCH && this.warmQueue.length) {
-      const chunk = this.warmQueue.splice(0, WARM_BATCH);
+      const chunk = this.warmQueue.splice(0, WARM_BATCH).filter(event=>{
+        const key=vectorKey(event);
+        if(this.#stillVisible(key))return true;
+        this.queued.delete(key);this.warmChecks.delete(key);
+        return false;
+      });
       const texts = chunk.map((event) => (event.text || '').slice(0, 4000));
       const ids = chunk.map((event) => vectorKey(event));
-      if (!texts.length) break;
+      if (!texts.length) continue;
       this.inflight += chunk.length;
       this.worker.postMessage({ type: 'warm', texts, ids });
     }
   }
 
-  warm(events) {
+  warm(events,guard) {
     if (!this.ready || !Array.isArray(events)) return 0;
     let added = 0;
     for (const event of events) {
@@ -208,7 +227,8 @@ export class SemanticService {
       if (this.index.has(key) || this.queued.has(key)) continue;
       if (this.queued.size>=MAX_PENDING) break;
       this.queued.add(key);
-      this.warmQueue.push(event);
+      if(typeof guard==='function')this.warmChecks.set(key,guard);
+      this.warmQueue.push({id:event.id,text:event.text});
       added += 1;
     }
     if (added) this.#drain();

@@ -5,7 +5,11 @@ import {observePhotos,photoTurn,savePhotoLink,signal,readPlan} from './src/bridg
 import {episodeTurn,deliveredCue} from './src/bridge/episodes.mjs'
 import {groupAudience,draftCurrent,turnStamp,perspective,evidenceType} from './src/bridge/turn.mjs'
 import {artTurn,noteArt,drawingIntent} from './src/bridge/art.mjs'
-export {groupAudience,drawingIntent}
+import {captureRoom,sharedThread} from './src/bridge/threads.mjs'
+import {createPreparation} from './src/bridge/prepare.mjs'
+import {groupReplyPlan,cadenceAdvice} from './src/bridge/turn.mjs'
+export {groupAudience,drawingIntent,groupReplyPlan}
+let preparation=createPreparation()
 let flags={},configStatus={}
 export function memorySettings(){return {...configStatus,defaults:[...(configStatus.defaults||[])]}}
 const rounds=new WeakMap()
@@ -484,7 +488,8 @@ function collectGroupInbound(ctx, chatKey, entries) {
     }
   }
   if(photosEnabled&&observePhotos(store,chatKey,[...recent,...entries]))written=true;
-  return { written, parents, recalled: ordered.filter((entry) => entry.recalled).map((entry) => groupSourceId(entry)).filter(Boolean) };
+  const snapshot=flags.daily&&reviewEnabled&&entries.length===1?captureRoom(recent,entries[0]):undefined
+  return { snapshot, written, parents, recalled: ordered.filter((entry) => entry.recalled).map((entry) => groupSourceId(entry)).filter(Boolean) };
 }
 
 function option(settings, key, fallback, min, max) {
@@ -559,6 +564,8 @@ function contextMapSet(map, id, value) {
 export function setup(api) {
   const log = (...args) => (api?.log ? api.log(...args) : console.log(...args));
   const settings = normalizeExtremeSettings(api?.config?.());
+  preparation.stop()
+  preparation=createPreparation()
   flags={course:settings?.episodeRecall!==false,daily:settings?.dailyLinks!==false}
   photosEnabled=settings?.groupImageContext!==false;
   reviewEnabled=settings?.groupReplyReview!==false;
@@ -720,9 +727,16 @@ export const hooks = {
         triggers.delete(ctx.sessionId)
         return
       }
-      const { written, recalled, parents } = collectGroupInbound(ctx, key, entries);
+      const { written, recalled, parents, snapshot } = collectGroupInbound(ctx, key, entries);
       store.decayChat(key);
-      contextMapSet(triggers, ctx.sessionId, { key, entries, recalled, parents });
+      contextMapSet(triggers, ctx.sessionId, { key, entries, recalled, parents, snapshot });
+      if(snapshot){
+        const owner=store,generation=setupGeneration
+        try{
+          preparation.offer(owner,key,entries[0],ctx.store,extremeEngine?.getSemantic?.(),
+            ()=>generation===setupGeneration&&store===owner&&flags.daily&&reviewEnabled)
+        }catch{/* Optional local indexing cannot block a turn. */}
+      }
       if (written) flushTracked();
     } else {
       store.decayChat(key);
@@ -817,12 +831,16 @@ export const hooks = {
       if(!group)return episodeTurn(target,key,r,query,s,c,recallBudget,flags)
       const art=photosEnabled&&artTurn(target,key,r,query,c,s)
       if(art)return art
-      const photo=photosEnabled&&photoTurn(target,key,r,c,s,charBudget);
+      const level=reviewEnabled&&event&&groupReplyPlan(c).levelQuestion
+      const photo=photosEnabled&&!level&&photoTurn(target,key,r,c,s,charBudget);
       if(photo)return photo;
       if(!reviewEnabled)return null;
       if(!groupText(r)&&r.atMe&&r.replyMessageId==null)return {isolate:true,hint:'这次只是点名。自然应声，不主动报告任务进度。'};
       const focus=event&&referenceFocus(c,r,target,key,s,route)
       if(focus)return focus
+      const thread=flags.daily&&event&&!preference&&sharedThread(target,key,r,query,c,s,route,capture?.snapshot,options.maxChars)
+      if(thread)return thread
+      if(level)return {isolate:true,hint:'没有找到明确对应的问答。不推测关卡名或进度。'}
       const episode=event&&!preference&&episodeTurn(target,key,r,query,s,c,isRecallQuestion(query)||query.length>8?recallBudget:charBudget,flags)
       if(episode)return episode
       const previous=continuity(target,key,r,query,s,c,recallBudget);
@@ -841,7 +859,7 @@ export const hooks = {
     if(group&&only&&latest&&reviewEnabled){
       const check=pendingDrafts.get(ctx.messages),stamp=turnStamp(latest)
       if(check)pendingDrafts.set(ctx.messages,(c,draft)=>draftCurrent(c,stamp,route)&&check(c)&&acceptReference(focused,draft))
-      const note=!management&&good(latest)&&perspective(latest,route)
+      const note=!management&&good(latest)&&[perspective(latest,route),cadenceAdvice(ctx,latest,route)].filter(Boolean).join(' ')
       if(note)focused={...focused,hint:[focused?.hint,note].filter(Boolean).join(' ')}
     }
     if (focused?.hint) {
@@ -979,6 +997,7 @@ export function available() {
 }
 
 export function dispose() {
+  preparation.stop()
   saveTrial();trial=null;
   setupGeneration++;
   privateReranker = null;
