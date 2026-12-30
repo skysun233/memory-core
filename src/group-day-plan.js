@@ -2,6 +2,7 @@ import { civilDate } from './civil-time.js';
 import { addDays, dateStr } from './date-utils.js';
 import { inspectWrite } from './guard.js';
 
+import { transferred, possibility, proposedChange, endsEarlier, calendarEdit } from './bridge/plan-status.mjs';
 const unsafe = /[?？「」“”『』<>@]|听说|据说|转述|开玩笑|才怪|假如|如果|可能|也许|演示|举例|要不|别人说|[他她]说|朋友说|转发|开个玩笑|假设|或许|假装|闹着玩|说着玩|据传|比如|考虑一下|没准|(?<!主)要是|好像|万一|据说|反话|狗头|想想看|还没想好|不知道|隐私|别记|保密|不要记|秘密|密钥|验证码|口令|性骚扰|咱们群|我们群/u;
 const cancel = /^(?:我)?今天的?(?:主要)?(?:任务|计划|安排)(?:先|临时|已经|全都|都)?(?:取消|作废)(?:了)?$/u;
 const plan = /^(?:(?:我的)?(?:计划|任务|安排)(?:改了|有变)[，,]\s*)?(?:我)?今天(?:我)?(?:的?(?:主要|首要)?(?:任务|计划|安排)(?:是|[:：])|(?:主要|重点|优先)(?:是|要)?|(?:就)?改(?:成|为)|(?:打算|准备|计划))\s*(.{2,45})$/u;
@@ -16,6 +17,8 @@ export function planChange(text){
  const verdict=inspectWrite(clean);
  if(!verdict.allow||verdict.untrusted||/(?:吗|呢|么)$|什么|怎么|可以不|才怪|不一定|溜了|不算|[“”「」]/u.test(t))return;
  if(/^(?:那|就)?(?:还是|继续)?按(?:照)?(?:之前|刚才|原来|先前|最初)的(?:计划|安排)?来(?:吧|了)?$/u.test(t))return {change:'undo'};
+ // A date for deciding is not a commitment to execute.
+ if(/^(?:.*(?:今天|这件事|先)不(?:做|办|弄|干|搞)了?[,， ]*)?明天再(?:说|决定|想想|看看|看情况|商量)(?:吧|了)?$/u.test(t))return {change:'unknown'};
  if(later.test(t)||/^(?:(?:那个|这个|那件事|这件事|刚才那个)(?:就)?)?(?:推迟到|改到|延期到|挪到)?明天再(?:说|弄|做|搞|干|处理)(?:吧|了)?$/u.test(t))return {change:'defer'};
  if(/^(?:我)?(?:那个|这个|刚才那个|今天|那件事|这件事|原计划|之前的计划)?(?:就)?(?:先|暂时)?(?:不(?:做|弄|干|搞)了|取消了?|算了|作废了?|不做啦|停一下|放一放|搁置了?)$/u.test(clean))return {change:'stop'};
  if(/^(?:我)?(?:那个|这个|刚才那个|今天)?(?:先)?(?:换一个|换个计划|换一个计划|换别的|换个别的|换个事做)(?:吧|了)?$/u.test(t))return {change:'unknown'};
@@ -91,20 +94,34 @@ export function findDayPlan(events, request, {speakerId, now, ambient}) {
       if(written!==date||(period[1]==='晚上'?hour<18:period[1]==='下午'?hour<12:hour>=12))continue;
     }
     const body=event.groupBody??event.text;
-    const item=readDayPlan(body);
-    if(!item)continue;
+    const lateStop=endsEarlier(body,'');
+    const item=transferred(body,body)?{change:'handover'}:readDayPlan(body)??(lateStop?{change:'stop'}:null);
+    if(!item||!lateStop&&possibility(body)&&!['defer','undo'].includes(item.change))continue;
     const seq=Number(event.sourceOrder??event.turn??0);
-    changes.push({event,written,body,seq:Number.isSafeInteger(seq)?seq:0,...item});
+    changes.push({event,written,body,lateStop,seq:Number.isSafeInteger(seq)?seq:0,...item});
   }
   changes.sort((a,b)=>a.event.at-b.event.at||a.seq-b.seq);
   let selected,carried,day,latest;
   const history=[],others=new Map();
   for(const item of changes){
-    const {event,change,written,body}=item;
+    const {event,written,body}=item;
+    let change=item.change;
+    const handed=change==='handover';
+    if(handed){
+      const moved=written===prior&&carried?.task&&transferred(body,carried.task);
+      if(moved)carried=undefined;
+      if(!selected?.task||!transferred(body,selected.task))continue;
+      change='stop';
+    }
     if(written!==day){
       day=written;history.length=0;others.clear();latest=null;
       selected=written===date?carried:undefined;
       if(selected?.task)others.set(selected.task,selected);
+    }
+    if(item.lateStop&&change==='stop'&&!handed){
+      // Late references to a named item cannot cancel a different one.
+      if(carried?.task&&written===prior&&calendarEdit(body,carried.task,event.at,event.at,'明天')?.kind==='stop')carried=undefined;
+      if(selected?.task&&calendarEdit(body,selected.task,event.at,event.at,'今天')?.kind!=='stop')continue;
     }
     const tie=latest&&event.at===latest.event.at&&item.seq===latest.seq;
     if(tie&&body!==latest.body){
@@ -142,7 +159,7 @@ export function findDayPlan(events, request, {speakerId, now, ambient}) {
       const proof=[...previous.proof,event];
       selected={event,proof,previousTask:previous.task,
         ...(change==='replace'?{task:item.task}:change==='defer'?{deferred:true}:
-        change==='unknown'?{unspecified:true}:{cancelled:true,paused:true})};
+        change==='unknown'?{unspecified:true}:{cancelled:true,paused:true,handed})};
       if(written===prior&&selected.deferred)carried={event,proof,task:previous.task,carried:true};
       else if(written===prior&&carried?.task===previous.task)carried=undefined;
     }else{
@@ -159,5 +176,13 @@ export function findDayPlan(events, request, {speakerId, now, ambient}) {
 
   if(!selected)return question&&!(member===speakerId&&query.includes('安排'))?{date,own:member===speakerId}:null;
   if (cue && (!selected?.task || !selected.task.includes(cue))) return null;
+  if(selected.task){
+    const pending=events.filter(e=>e.kind!=='self'&&e.speakerId===member&&e.at>selected.event.at&&e.at<now&&
+      hasTrustedSource(e)&&proposedChange(e.groupBody??e.text,selected.task)).sort((a,b)=>b.at-a.at)[0];
+    if(pending){
+      if(cue)return null;
+      selected={...selected,pending:true,proof:[...(selected.proof||[selected.event]),pending]};
+    }
+  }
   return {...selected, date, own:member===speakerId, conversational:!!cue};
 }

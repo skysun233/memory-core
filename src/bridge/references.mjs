@@ -74,13 +74,16 @@ function recent(ctx,actor,target,key,scope,call){
  }
  return rows.sort((a,b)=>b.ts-a.ts).slice(0,80)
 }
-const deniesOwnership=/(?:不是我|我没(?:有)?[做写改]|并非我|不一定是我|别算在我)/u
-const claims=/(?:原来|合着|看来|都是|又是|就是|怪|是)我(?:自己|亲手|干|搞|改|写|做|把|也|的|啊|呀|了)|我(?:自己|当时|昨天|之前|想|也|又|还|亲手|给你|给|刚才|倒是|在|已经|硬|把|这|的|是){0,6}(?:搅|干的|画[的了]|改[的了]|写[的了]|做[的了]|搞[的了砸]|删[了的]|垒|挨骂|认了|背锅|合二为一|弄[的了]|记错)|也得我自己写|是我的锅|昨天挨的骂|我.{0,9}做并行|我就是你家的/u
+// A disclaimer only negates its own clause. It cannot license a later
+// claim about an external actor's work, even with no punctuation.
+const denied=/(?:不是|并非|不可能是|不一定是|不能算是|别算在)(?:由)?我(?:自己|亲手)?(?:负责|完成|做|改|写|处理|弄|搞|开发|实现|维护|优化)?的?|我(?:自己|也)?(?:并没|没|不曾|没有|不负责|未曾|未)(?:有)?(?:参与|负责|完成|做|写|改|删|处理|弄|搞|开发|实现|维护|优化)/gu
+const claims=/(?:原来|合着|看来|都是|又是|就是|怪|是)我(?:自己|亲手|干|搞|改|写|做|把|也|的|啊|呀|了)|我(?:自己|当时|昨天|之前|想|也|又|还|亲手|给你|给|刚才|倒是|在|已经|硬|把|这|的|是){0,6}(?:搅|干的|画[的了]|改[的了]|写[的了]|做[的了]|搞[的了砸]|删[了的]|垒|挨骂|认了|背锅|合二为一|弄[的了]|记错)|也得我自己写|是我的锅|昨天挨的骂|(?:由|归)?我(?:当时|也|自己|已经|之前|昨天|当初|刚才|刚|亲自|亲手|还|又|来|把.{1,12}){0,4}(?:负责(?:了|做|写|改|完成|处理|实现|设计|开发|优化)|(?:独立)?(?:开发|实现|完成|设计|优化|维护|处理|改|写|做|弄|调试|更新)(?:了|的|过|完|好)|做(?:开发|优化|调整|改造))|我就是你家的/u
 export function acceptReference(ref,draft){
  if(!ref)return true
  if(ref.quiet)return false
  if(typeof draft!=='string')return true
- if(ref.kind==='external')return deniesOwnership.test(draft)||!claims.test(draft)
+ if(ref.kind==='external')return !draft.normalize('NFKC').split(/[，,。！？!?\n；;]|但(?:是)?|而且|不过|然而|只是/u)
+  .some(clause=>claims.test(clause.replace(denied,' ')))
  if(ref.kind==='versions')return !/(?:底模|模型名|底座信息|还是模型版本|已(?:经)?到\s*v?\d+\.|又更了一版|刚跟上.{0,20}落后|从\s*v?\d+\.[\d.]+\s*(?:直接)?(?:升|跳|更)到)/iu.test(draft)
  return !ref.echoes?.includes(norm(draft))
 }
@@ -109,6 +112,7 @@ function priorWords(ctx,actor,target,key,scope){
 // A game answer needs a recent, explicit host and an unambiguous quoted question.
 // Project a verdict only. Never store game roles as personal identities.
 const gameStart=/(?:我来(?:出题|主持)|我当主持|我是主持|汤面|我出题).{0,22}海龟汤|海龟汤.{0,22}(?:我来(?:出题|主持)|我当主持|我是主持|汤面|我出题)/u
+const uncertainHost=/(?:并?不|没|未|无须|别|不要|不必|不用|假如|如果|要是|可能|也许|好像|不是).{0,10}(?:我|主持|出题|汤面)|(?:我|主持|出题).{0,8}(?:不当|不负责|换人|交给|另请|算了)|[吗么呢吧]([。！!]|$)/u
 const gameEnd=/游戏结束|不玩了|揭晓汤底|本局结束|下一局|换题|换主持|重新开始/u
 const keyWords=t=>norm(t).replace(/^(?:请问|我猜|这局|所以)/u,'').replace(/[\s?？!！。]+$/u,'')
 const possibleVote=/^(?:是|对|不是|不对|无关|不重要|部分对|不一定)[。!！]*$/u
@@ -116,7 +120,7 @@ function gameTurn(actor,rows,make,select){
  const q=keyWords(actor.text)
  if(q.length<4||q.length>70||!/(?:是不是|有没有|是否|吗$|么$|[?？]$)/u.test(norm(actor.text)))return
  const start=rows.find(r=>gameEnd.test(r.text)||gameStart.test(r.text))
- if(!start||gameEnd.test(start.text)||start.replyMessageId!=null||/[?？]|听说|据说|假设|开玩笑|转述|[「“"]/u.test(start.text))return
+ if(!start||uncertainHost.test(start.text)||gameEnd.test(start.text)||start.replyMessageId!=null||/[?？]|听说|据说|假设|开玩笑|转述|[「“"]/u.test(start.text))return
  const answers=[]
  for(const r of rows){
   if(r.ts<=start.ts||!same(r.senderId,start.senderId)||r.replyMessageId==null||!possibleVote.test(norm(r.text)))continue

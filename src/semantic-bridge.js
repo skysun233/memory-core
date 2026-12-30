@@ -52,7 +52,9 @@ export function localRanks(events, query, limit=12, path='ambient') {
     const filter=characterFence(query,service.han),pool=filter?events.filter(filter):events;
     if(!pool.length)return [];
     const allowed=new Set(pool);
-    const result=service.vectorCandidates(pool,query,limit)
+    const explicit=(path==='paraphrase'||path==='fragment')&&service.backend==='wasm'&&typeof service.explicitCandidates==='function';
+    if(explicit&&pool.length!==events.length)return [];
+    const result=(explicit?service.explicitCandidates(pool,query,limit):service.vectorCandidates(pool,query,limit))
       .filter(item=>allowed.has(item.event) && Number.isFinite(item.score));
     service.noteRanking?.(path,result.length);
     return result;

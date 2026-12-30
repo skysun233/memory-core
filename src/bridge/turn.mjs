@@ -2,15 +2,15 @@
 // Display names can invite a reply but can never grant tool permissions.
 import {aliases as names,roomCall} from './address.mjs'
 import {isLevelQuestion} from './topics.mjs'
-import {invalidSource} from '../boundaries.js'
+import {invalidSource,roleConflict} from '../boundaries.js'
 import {groupHistoryIsPrivate} from './guard.mjs'
 
 const clean=s=>String(s??'').normalize('NFKC').trim()
 const same=(a,b)=>a!=null&&b!=null&&String(a)!==''&&String(a)===String(b)
 const id=e=>e?.mid??e?.messageId
 const bot=e=>e?.self===true||['self','assistant','bot'].includes(String(e?.senderId))
-const other=e=>e?.atMe!==true&&!!(e?.elsewhere||e?.addressedElsewhere||e?.hasExplicitMentions||e?.atNames?.length||e?.mentions?.length)
-const reliable=e=>!!e&&!!e.senderId&&!bot(e)&&!invalidSource(e)&&Number.isSafeInteger(e.ts)&&
+const other=e=>e?.atMe!==true&&!!(e?.elsewhere||e?.addressedElsewhere||e?.hasExplicitMentions||e?.atNames?.length||e?.mentions?.length||e?.atQqs?.length)
+const reliable=e=>!!e&&!!e.senderId&&!bot(e)&&!roleConflict(e)&&!invalidSource(e)&&Number.isSafeInteger(e.ts)&&
  !e.removed&&!e.noMemory&&!e.noMemberRecall&&!e.noDialogue&&!e.isAnonymous&&!e.anonymous&&
  !e.fromAgent&&!e.isBot&&!e.bot&&!e.fromBot&&!e.noRecall&&!e.revoked&&!e.deliveryGap&&!e.authorConflict&&!e.replyConflict&&!e.private&&!e.forwarded&&!e.isForward&&
  !e.forward&&!e.isQuote&&!e.quoted&&!e.editedAt&&!e.recalled&&!e.revokedAt&&!e.withdrawn&&!e.deleted
@@ -82,7 +82,17 @@ export function groupAudience(ctx,rows=recentRows(ctx)){
  return names(ctx).some(n=>text.includes(n))?'mention':'open'
 }
 export const turnStamp=e=>JSON.stringify([e?.mid,e?.ts,e?.senderId,e?.replyMessageId,e?.atMe,e?.addressed,
- e?.atNames,e?.mentions,e?.hasExplicitMentions,e?.addressedElsewhere,e?.elsewhere,e?.quoteBy,e?.text])
+ e?.atNames,e?.atQqs,e?.mentions,e?.hasExplicitMentions,e?.addressedElsewhere,e?.elsewhere,e?.quoteBy,e?.text])
+// A hold or cancellation by the same speaker supersedes an unsent
+// memory draft, including in private conversations. An incidental message
+// from a different member is not a cancellation by the requestor.
+export function pausedByAuthor(ctx){
+ const actor=ctx?.triggerEntries?.[0],rows=recentRows(ctx)
+ if(!actor||!rows)return true
+ const pause=/^(?:请|麻烦|那个|你|你们|那|先|等我一下[,， ]*){0,3}(?:等一?下|等一?会[儿吗]?|别发|别急|先停|暂停(?:一下)?|不要发|别回|先不回|不急着回|不要回|停一下|打住|算了|取消|不用了|撤销|我说错了|先别|我指的不是|我想问的不是|换个话题)(?:[。!！?？,，\s]|$|呀|啊|啦|哦|了|吧|回|再|这|那|消息)/u
+ return rows.some(r=>!r.self&&same(actor.senderId,r.senderId)&&!same(id(r),id(actor))&&
+  Number.isSafeInteger(r.ts)&&r.ts>=actor.ts&&!invalidSource(r)&&!other(r)&&pause.test(clean(r.text)))
+}
 export function draftCurrent(ctx,stamp,route){
  const actor=ctx?.triggerEntries?.[0],rows=recentRows(ctx)
  if(!rows||!reliable(actor)||stamp!==turnStamp(actor)||route==='peer'||route==='unknown'||groupAudience(ctx,rows)!==route)return false

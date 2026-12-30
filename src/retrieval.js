@@ -1,3 +1,4 @@
+import { activeDuty, describedDuty, markDecision, dayCoordinates } from './bridge/plan-status.mjs';
 import { findDayPlan } from './group-day-plan.js';
 import { preferenceAnswer, actionEvidence } from './trial-evidence.js';
 import { findMoment, suppressAmbient, privateContext } from './shared-moments.js';
@@ -2102,21 +2103,27 @@ function sentRecall(store, key, query, { now, cutoffTurn, speakerId, excludeSour
     [row(memoryLine(event, now, '', Math.min(400, budget)), event)])], budget);
 }
 
-function groupClaim(events, request, now, budget) {
+function groupClaim(events, request, now, budget, speakerId) {
   const duty = /^(.{2,12}?)(?:是)?谁(?:来)?负责[的呢吗？?。]*$/u.exec(request)
     ?? /^谁(?:来)?负责(.{2,12}?)[呢吗？?。]*$/u.exec(request);
   if (duty) {
     const task = duty[1].replace(/^(?:群里|这次|今天|明天)/u,'');
-    const claims = events.filter(e=> {
-      const text=groupBody(e).replace(/[\s，,]/gu,'');
-      return task.length>=2 && !/[?？]|不再|不负责|转交|改由|听说|据说/u.test(text)
-        && (text.includes('我负责'+task) || text.includes(task+'我负责') || text.includes('我来负责'+task));
-    }).sort(groupOrder);
-    if (claims.length && new Set(claims.map(e=>e.speakerId)).size===1) {
-      const e=claims[0];
-      if (events.some(x=>x.at>e.at && groupBody(x).includes(task) && /换人|改由|不再|不负责|改成|取消|不用|接手/u.test(groupBody(x)))) return null;
-      return compose([section('【本人认领的分工】',[row(memoryLine(e,now,'',140),e)])],budget);
+    const active=task.length>=2&&activeDuty([...events].sort((a,b)=>groupOrder(b,a)),task,now);
+    if(!active){
+      const relay=describedDuty(events,task,now);
+      if(relay){
+        const e=relay.source;
+        const block=compose([section('【群内他人转述，尚无本人认领证明。只能说明谁提过】',[row(memoryLine(e,now,'',140),e)])],budget);
+        return markDecision(block,{kind:'duty',title:task,own:false,reported:block?.used?.length?relay.name:undefined});
+      }
+      return markDecision({prompt:null,used:[]},{kind:'duty',title:task,own:false});
     }
+    const {e,label,proof,proposal,excerpt}=active;
+    const header=proposal?'【本人认领的分工，之后提过变更建议，尚未确认是否改变。只说明原分工】':'【本人认领的分工】'+(excerpt?'（仅摘录认领分句）':'')+'仅据本人表态，不能证明谁指派、是否唯一或已做完。';
+    const block=compose([section(header,[row(memoryLine(excerpt?{...e,excerpt}:e,now,'',140),e)])],budget);
+    if(!block?.used?.length)return markDecision(block,{kind:'duty',title:task,own:false});
+    return markDecision(block,{kind:'duty',title:task,own:String(e.speakerId)===String(speakerId),
+      who:e.speakerId,label,proof,pending:!!proposal,extended:active.extended,handoff:active.handoff,predecessor:active.predecessor,successor:active.successor,speakers:active.speakers});
   }
   const m=/^(?:群里|刚才|之前|上次)?(?:谁|哪位)(?:说|提议|提出|讲|提到|建议)(?:过|了)?(.{4,36})[？?。]?$/u.exec(request);
   if (!m || /叫[他她我]|改名|称呼|生日|年龄|身高|喜欢|昵称|昨天|前天|上周/u.test(request)) return null;
@@ -2176,6 +2183,8 @@ function momentBlock(events, query, options, budget) {
 }
 
 import { exchangeHint } from './exchange.js';
+import {incidentalScene} from './bridge/scene-purpose.mjs';
+import {narrative,incidentalDuration,carriesContent,reportCollision} from './bridge/ambient-purpose.mjs';
 function retrieveGroupMemory(store, chatKey, query, { now = Date.now(), maxChars, mode = 'explicit', cutoffTurn, excludeTexts = [], excludeSourceIds = [], speakerId, groupRequest, replyMessageId, allowExchange=true } = {}) {
   const empty = { prompt: null, used: [] };
   if (!query || !speakerId) return empty;
@@ -2206,16 +2215,22 @@ function retrieveGroupMemory(store, chatKey, query, { now = Date.now(), maxChars
   const dayPlan = !observation && findDayPlan(events,request,{speakerId,now,ambient:mode==='ambient'});
   if (dayPlan) {
     const {event, date, own, conversational, cancelled, ambiguous} = dayPlan;
-    if (!event) return compose([section('【当天任务记录】',[row(ambiguous
+    const decide=block=>!own||conversational||!/(?:今天|明天)/u.test(request)?block:markDecision(block,{
+      kind:'schedule',when:request.includes('明天')?'明天':'今天',pending:!!dayPlan.pending,
+      coordinates:dayCoordinates(now,request.includes('明天')?'明天':'今天'),source:event&&groupBody(event),
+      task:event&&!cancelled&&!dayPlan.deferred&&!dayPlan.unspecified?dayPlan.task||groupBody(event):null,
+      title:dayPlan.task||dayPlan.previousTask||'',who:speakerId,proof:dayPlan.proof
+    });
+    if (!event) return decide(compose([section('【当天任务记录】',[row(ambiguous
       ? '有无法区分的任务记录，请向群友核实。'
-      : '没有找到此成员在指定日期亲自确认的任务。')])],budget);
+      : '没有找到此成员在指定日期亲自确认的任务。')])],budget));
     const subject = own ? '当前发言人' : '被问到的成员';
-    const status = dayPlan.deferred ? '当天这件事已改到次日' : dayPlan.unspecified ? '本人要求换一项，新任务未知' : dayPlan.carried ? '前一天顺延的计划，未证实完成' : cancelled ? '最后确认取消了当天任务' : '本人当时说的任务，不能据此认定已完成';
+    const status = dayPlan.pending ? '本人提过改动建议，尚未确认结果，只说明先前计划' : dayPlan.handed ? '本人提到任务转交，不推断新负责人已经接受' : dayPlan.deferred ? '当天这件事已改到次日' : dayPlan.unspecified ? '本人要求换一项，新任务未知' : dayPlan.carried ? '前一天顺延的计划，未证实完成' : cancelled ? '最后确认取消了当天任务' : '本人当时说的任务，不能据此认定已完成';
     const title = conversational
       ? '【同一成员今天提过的任务，只有贴合当前进展才简短承接】'
       : '【'+date+' · '+subject+' · '+status+'】';
     const line = dayPlan.proof?.length>1&&dayPlan.task ? '· '+dayPlan.task : '· '+memoryLine(event,now,'',152).replace(/^·\s*/u,'');
-    return compose([section(title,[row(line,event)])],budget);
+    return decide(compose([section(title,[row(line,event)])],budget));
   }
   const action=!observation && actionEvidence(events,request,scope.id||(/^我/.test(request)?speakerId:null));
   if(action)return action.event?compose([section(action.title,[row(memoryLine(action.event,now,'',140),action.event)])],budget):action;
@@ -2372,7 +2387,7 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
   }
 
   if (!scope.id && !/昨天|前天|上周|上个月/u.test(request)) {
-    const claim=groupClaim(allEvents,request,now,budget);
+    const claim=groupClaim(allEvents,request,now,budget,speakerId);
     if (claim) return claim;
   }
 
@@ -2718,6 +2733,9 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
   if (!infoQuestion && !recall && mode !== 'search') return empty;
 
   const groupWide = scope.group && !scope.id;
+  // A syntactic cue such as a change of location or the end of a story
+  // does not by itself ask for information about the group.
+  if(groupWide && conversational && !reminder && replyMessageId==null && narrative(request))return empty;
   const target = scope.id || speakerId;
   const period = historicalSpeechRange(request, now);
   const genericAsk = /什么事|最近怎么样|近况|在忙什么|干什么呢|怎么样啊|最近在|有啥事/u.test(request);
@@ -2733,6 +2751,8 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
 
   const sources = events.filter((event) => {
     if (period && (event.at < period[0] || event.at >= period[1])) return false;
+    if (mode === 'ambient' && !recall && !reminder && !period && replyMessageId == null &&
+        incidentalScene(request, groupBody(event), (now - event.at) / 60000)) return false;
     if (groupWide) {
       if (isDuty(event)) return true;
       if (isPersonal(event)) return false;
@@ -2850,17 +2870,39 @@ const infoQuestion = /谁|哪(?:一天|天|个|些|位|里|儿)|几点|几号|�
 
 import {storyRecall,quietNow} from './relationship-bridge.js';
 import {policy as memberPolicy} from './bridge/preferences.mjs';
+import {withheld,protectedWords,repeatsProtected} from './bridge/discretion.mjs';
 import {recallLimits} from './boundaries.js';
 export function retrieveMemory(store, chatKey, question, options = {}) {
-  if(chatKey.startsWith('group:')&&store.db?.chats?.[chatKey]){
-    const asked=String(options.groupRequest||question||'');
-    const scoped=memberPolicy(store,chatKey,options.speakerId,options.now,options.cutoffTurn,{
+  const chat=store.db?.chats?.[chatKey],events=chat?.events||[]
+  if(chat&&chatKey.startsWith('group:')){
+    const asked=String(options.groupRequest||question||'')
+    const scope=memberPolicy(store,chatKey,options.speakerId,options.now,options.cutoffTurn,{
       history:/原话|最初|以前|历史|当时|变过|变化|最早|以前说过/u.test(asked),
       ambient:options.mode==='ambient'&&!isRecallQuestion(asked)
-    });
-    if(scoped.view?.muted||scoped.view?.limits.blocks(question))return {prompt:null,used:[]};
-    store=scoped.store;
+    })
+    if(scope.view?.muted||scope.view?.limits.blocks(question))return {prompt:null,used:[]}
+    const result=scopedMemory(scope.store,chatKey,question,options)
+    if(options.mode!=='search'&&options.replyMessageId==null&&reportCollision(asked,result?.used))return {prompt:null,used:[]}
+    if(scope.privateIds.size&&(result?.used?.some(e=>!e||scope.privateIds.has(e.id)||scope.privateIds.has(e.replyTo))||
+       repeatsProtected(scope.shield,result?.prompt)))return {prompt:null,used:[]}
+    return result
   }
+  const hidden=withheld(events,(options.now??Date.now())+10000,options.cutoffTurn)
+  if(!hidden.size)return scopedMemory(store,chatKey,question,options)
+  const terms=protectedWords(events,hidden)
+  const allowed=e=>e&&!hidden.has(e.id)&&!hidden.has(e.replyTo)
+  let target=store
+  if(chatKey.startsWith('private:')){
+    const filtered=Object.create(store)
+    filtered.db={...store.db,chats:{...store.db.chats,[chatKey]:{...chat,events:events.filter(allowed)}}}
+    filtered.eventsForChat=(key,arg)=>store.eventsForChat(key,arg).filter(allowed)
+    target=filtered
+  }
+  const r=scopedMemory(target,chatKey,question,options)
+  if(r?.used?.some(e=>!allowed(e))||repeatsProtected(terms,r?.prompt))return {prompt:null,used:[]}
+  return r
+}
+function scopedMemory(store, chatKey, question, options) {
   if(options.mode==='ambient' && !isRecallQuestion(String(options.groupRequest||question||''))){
     const limits=recallLimits(store.db?.chats?.[chatKey]?.events||[],chatKey.startsWith('group:')?options.speakerId:null,options.now,options.cutoffTurn);
     if(limits.blocks(question))return {prompt:null,used:[]};
@@ -2949,7 +2991,10 @@ function retrievePrivateMemory(store, chatKey, question, {
     minDueAt: calendar?.[0] ?? today,
     maxDueAt: calendar?.[1] ?? (asksTomorrow || bedtime ? addDays(tomorrow, 1) : tomorrow), limit: coarseLimit,
   });
-  const dedupedCoarse = archiveBefore != null ? excludeRepetition(coarseFacts) : coarseFacts;
+  const ambientOnly = mode === 'ambient' && !explicit && !asksReminder && !period && !continuation && !calendar;
+  const eligibleFacts = ambientOnly ? coarseFacts.filter(event => event.factId || event.dueAt ||
+    !incidentalScene(query, event.text, (now - event.at) / 60000)) : coarseFacts;
+  const dedupedCoarse = archiveBefore != null ? excludeRepetition(eligibleFacts) : eligibleFacts;
   const facts = refineCandidates(dedupedCoarse, query, explicit || referenced ? 8 : 4);
 
   if (mode==='ambient' && !explicit && !subdued && !asksReminder && !calendar && !period &&
@@ -3521,7 +3566,9 @@ function retrievePrivateMemory(store, chatKey, question, {
   }
 
   const attrEvidence = !period && !subdued ? attributeEvidence(events, query, now, { limit: 3 }) : null;
-  const attrExtra = (attrEvidence || []).filter(({ event }) => !facts.some((f) => f.id === event.id));
+  const incidental = mode==='ambient' && !asksRecall && !asksReminder && incidentalDuration(query);
+  const attrExtra = (attrEvidence || []).filter(({ event,rule }) => !facts.some((f) => f.id === event.id) &&
+    (!incidental || rule!=='schedule' || carriesContent(query,event.text)));
   if (attrExtra.length) {
     sections.push(section('【与该话题相关的具体记录】',
       attrExtra.map(({ event, excerpt }) => row(memoryLine({ ...event, excerpt }, now, "", 175), event))));

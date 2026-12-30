@@ -1,7 +1,8 @@
 // Rebuild from verified local source events. No profile database, network,
 // character file, arbitrary model-generated labels, or inferred identities.
+import {withheld,protectedWords} from './discretion.mjs'
 import {createHash} from 'node:crypto'
-import {recallLimits,recallControl,invalidSource,suppressed} from '../boundaries.js'
+import {recallLimits,recallControl,invalidSource,suppressed,roleConflict} from '../boundaries.js'
 import {groupSourceId,groupText} from '../group-memory.js'
 import {safeTrigger} from '../exchange.js'
 import {groupHistoryIsPrivate,serviceNotice} from './guard.mjs'
@@ -24,7 +25,7 @@ const commands=new Map([
 ])
 export const command=text=>commands.get(clean(text))
 export function canUse(r,{links=false}={}){
- if(!r||!r.senderId||/^(?:self|bot|assistant)$/iu.test(String(r.senderId))||r.mid==null||!String(r.mid).trim()||
+ if(!r||roleConflict(r)||!r.senderId||/^(?:self|bot|assistant)$/iu.test(String(r.senderId))||r.mid==null||!String(r.mid).trim()||
     !Number.isSafeInteger(r.ts)||r.ts<=0||r.ts>Date.now()+10000||!safeTrigger(r)||invalidSource(r)||r.isAnonymous||r.self||
     r.authorConflict||r.replyConflict||r.noMemberRecall||r.noDialogue||r.addressedElsewhere||r.fromAgent||r.elsewhere||
     r.isForward||r.forward||r.images?.length||r.files?.length||r.noMemory||(!links&&r.replyMessageId!=null))return false
@@ -53,6 +54,9 @@ export function parseChoice(raw){
 function scene(t){
  if(/^(?:换个?话题|不聊这个|结束场景|出戏|结束了|翻篇|聊点别的|回到现实|说错了|刚才说错|不是我|我(?:刚才|已经|现在)?(?:走了|离开|不在|没在|走出|结束|放弃|不做|回家|换了|没说过))/u.test(t))return null
  if(t.length>32||risk.test(t)||groupHistoryIsPrivate(t)||/要去|没|不|明天|准备|打算|计划|想|应该|故事|模拟|小说|假装|梦里|刚才|昨天|之前|门牌|房间号|公司|住宅/u.test(t))return
+ // A change of plan is not a physical scene. Its date and object
+ // are checked by the calendar instead of resetting every draft.
+ if(/^我(?:刚)?把.{1,24}(?:取消|作废|转交|延期|暂缓|推迟|撤销|改期|暂停|搁置|划掉|改成|改为)/u.test(t))return
  if(/^我(?:正在|现在在|在|刚到|刚刚到|回到|把|刚把|手里拿着|刚做完|刚放下|刚完成|刚刚完成|拿起|刚拿起|刚放好)[\p{Script=Han}]{2,18}$/u.test(t))return t
 }
 export const candidate=t=>!!(command(t)||parseChoice(t)||scene(clean(t))!==undefined)
@@ -118,7 +122,8 @@ function project(items,limits,now){
 // ordinary search exclusions. Never mutate the original events or fact chains.
 export function policy(store,key,who,now=Date.now(),cutoff,{history=false,ambient=false}={}){
  const chat=store.db?.chats?.[key],events=chat?.events||[]
- const people=new Map(),controls=new Map(),blocked=new Set(),ids=new Set()
+ const privateIds=withheld(events,now+10000,cutoff)
+ const people=new Map(),controls=new Map(),blocked=new Set(privateIds),ids=new Set()
  const current=String(who??'')
  const person=by=>{if(!people.has(by))people.set(by,[]);return people.get(by)}
  if(current)person(current)
@@ -139,7 +144,7 @@ export function policy(store,key,who,now=Date.now(),cutoff,{history=false,ambien
  const rules=new Map(),stamp=[]
  for(const [by,raw] of people){
   const rows=raw.sort((a,b)=>a.at-b.at),limits=recallLimits(controls.get(by)||[],by,now+10000,cutoff)
-  const view=project(rows,limits,now)
+  const view=project(privateIds.size?rows.filter(e=>!privateIds.has(e.id)||command(value(e))):rows,limits,now)
   for(const id of view.hidden)blocked.add(id)
   rules.set(by,view)
   stamp.push([by,view.controls,view.disabled,view.floor,limits.all,limits.topics,by===current?rows.map(e=>[e.id,e.at,e.text]):null])
@@ -161,7 +166,7 @@ export function policy(store,key,who,now=Date.now(),cutoff,{history=false,ambien
   memory.db={...store.db,chats:{...store.db.chats,[key]:safe}}
   memory.eventsForChat=(k,o)=>store.eventsForChat(k,o).filter(visible)
  }
- return {view:actor,store:blocked.size?memory:store,visible,stamp:digest([key,stamp,[...blocked]])}
+ return {view:actor,store:blocked.size?memory:store,visible,privateIds,shield:privateIds.size?protectedWords(events,privateIds):null,stamp:digest([key,stamp,[...blocked]])}
 }
 function describe(view,cmd,mid){
  if(cmd==='reset')return '旧群印象和偏好已停用，原消息保留。恢复后只从恢复时起重新学习。'

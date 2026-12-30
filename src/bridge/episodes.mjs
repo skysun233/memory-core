@@ -92,7 +92,9 @@ export function deliveredCue(scope,entry,event){
  if(!ticket||!event?.confirmedPair||event.deliveryId==null||!event.tags?.includes('回执:送达')||
     !same(event.deliveryId,entry.messageId)||event.text!==entry.text||!ticket.valid())return false
  const pattern={finish:/辛苦|忙了|加班|下班|下课|歇|休息|到家|路上/u,wake:/早|睡|醒|起床/u,
-   food:/饿|吃|饭|饱/u,project:/进展|进度|搞定|调试|解决|完成|修好/u,greeting:/摸摸|抱抱|贴贴|蹭蹭/u}
+   food:/饿|吃|饭|饱/u,project:/进展|进度|搞定|调试|解决|完成|修好|导出|编译|打包|跑通/u,greeting:/摸摸|抱抱|贴贴|蹭蹭/u,
+   music:/录|歌|唱|听/u,exam:/考|辛苦|歇|放松/u,baking:/烤|面|发酵|揉/u,
+   cat:/猫|宠物/u,dog:/狗|宠物/u,outing:/山|爬|风景/u,interview:/面试|结果|通知|放松/u,run:/步|跑|公里|运动/u}
  if(!pattern[ticket.signal]?.test(event.text))return false
  for(const ref of ticket.used)ref.momentShownAt=Date.now()
  delete scope.daily

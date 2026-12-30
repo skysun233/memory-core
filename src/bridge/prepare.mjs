@@ -2,11 +2,11 @@
 import {good,publicWords} from './continuity.mjs'
 import {groupSourceId} from '../group-memory.js'
 import {authored} from '../trial-evidence.js'
-import {suppressed} from '../boundaries.js'
+import {suppressed,roleConflict} from '../boundaries.js'
 import {policy} from './preferences.mjs'
 
 const local=e=>e?.ready&&['llama','wasm'].includes(e.backend)
-const human=x=>good(x)&&!!x.senderId&&!x.isBot&&!x.fromBot&&!x.bot&&!x.isForwarded&&!x.self&&!x.noRecall&&
+const human=x=>good(x)&&!roleConflict(x)&&!!x.senderId&&!x.isBot&&!x.fromBot&&!x.bot&&!x.isForwarded&&!x.self&&!x.noRecall&&
  !x.editedAt&&!x.edited&&!x.replaced&&!x.recalled&&!x.withdrawn&&!x.deleted&&!x.revoked&&!x.revokedAt&&
  !x.deliveryGap&&!x.quoteConflict&&!['self','assistant','bot'].includes(String(x.senderId))
 const usable=e=>good(e)&&e?.kind!=='self'&&!e.bot&&!e.edited&&!e.replaced&&!e.isForwarded&&e.id&&e.speakerId&&e.sourceId&&!e.noRecall&&!e.fromBot&&

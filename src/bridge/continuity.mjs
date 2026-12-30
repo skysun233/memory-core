@@ -7,6 +7,7 @@ import {evidenceType} from './turn.mjs'
 import {sharesDetail,replyChallenge} from './dialogue-flow.mjs'
 export const same=(a,b)=>a!=null&&b!=null&&String(a)!==''&&String(a)===String(b)
 export const good=r=>!!r&&!invalidSource(r)&&!r.memberInvalid&&!r.removed&&!r.noMemory&&!r.private&&!r.isAnonymous&&!r.anonymous&&
+ !r.noRecall&&!r.deliveryGap&&!r.quoteConflict&&!r.isForwarded&&
  !r.noMemberRecall&&!r.fromAgent&&!r.noDialogue&&!r.isForward&&!r.forwarded&&!r.forward&&!r.authorConflict&&!r.replyConflict&&
  !r.elsewhere&&!r.addressedElsewhere&&!r.isQuote&&!r.quoted&&!r.quote&&!r.quotedText&&!r.files?.length&&
  !r.tags?.some(x=>['不可信资料','非本人控制'].includes(x))
@@ -36,6 +37,42 @@ export function historyRows(ctx,key){
  }catch{}
  return null
 }
+// Paging is a read-only proof of an already stored entry. No text from these
+// older pages is indexed here. Check the overlap so offset-ignorant hosts,
+// moving windows, incompatible ordering and duplicate pages cannot authorize a hit.
+const pageStamp=r=>JSON.stringify([shortId(r?.mid??r?.messageId),r?.id,r?.ts,r?.senderId,r?.self,r?.text,good(r)])
+export function proofHistory(ctx,key,extend=false){
+ const head=historyRows(ctx,key)
+ if(!extend||!head||head.length!==512)return head
+ const ordered=rows=>rows.every((x,i)=>!!shortId(x?.mid??x?.messageId)&&Number.isSafeInteger(x.ts)&&
+   (!x.chatKey||x.chatKey===key)&&(!i||rows[i-1].ts<=x.ts))
+ if(!ordered(head))return head
+ const seen=new Set(head.map(r=>shortId(r.mid??r.messageId)))
+ if(seen.size!==head.length)return head
+ let rows=head
+ const firstStamp=pageStamp(rows.at(-1))
+ for(let k=0;k<3;k++){
+  const marker=pageStamp(rows[0])
+  let page
+  try{page=ctx.store.recent(key,{limit:512,offset:rows.length-1,includeSelf:true})}
+  catch{return head}
+  if(!Array.isArray(page)||page.length<2||page.length>512||!ordered(page)||pageStamp(page.at(-1))!==marker)break
+  const older=page.slice(0,-1)
+  for(const e of older){
+   const id=shortId(e.mid??e.messageId)
+   if(seen.has(id))return null
+   seen.add(id)
+  }
+  rows=[...older,...rows]
+  if(page.length<512)break
+ }
+ if(rows!==head){
+  const verify=historyRows(ctx,key)
+  if(!verify||verify.length!==head.length||pageStamp(verify.at(-1))!==firstStamp||
+    verify.some((x,i)=>pageStamp(x)!==pageStamp(head[i])))return null
+ }
+ return rows
+}
 function unique(map,key,val){
  if(key)map.set(key,map.has(key)?null:val)
 }
@@ -51,11 +88,30 @@ export function indexFor(store,key,rows){
   unique(ids,e.id,e)
   if(e.kind==='self')unique(sent,shortId(e.deliveryId),e)
  }
- return {events,ids,sent,live,ready:!!rows}
+ return {events,ids,sent,live,ready:!!rows,bounded:rows?.length>=512}
+}
+
+// A missing or deliberately excluded reply must never advance an earlier
+// exchange to "last". The host evidence is used only as a veto, never as text.
+export function newerDeliveryGap(idx,by,since,until,accept=()=>true){
+ if(!Number.isSafeInteger(since)||!Number.isSafeInteger(until))return true
+ const inRange=t=>Number.isSafeInteger(t)&&t>=since&&t<=until&&accept(t)
+ if(idx.events.some(e=>e.kind!=='self'&&same(e.speakerId,by)&&inRange(e.responseGapAt)))return true
+ const mine=new Set(),mids=new Set(),pending=[]
+ for(const [id,rows] of idx.live)for(const r of rows){
+  if(same(r.senderId,by)&&!r.self){
+   if(r.id!=null)mine.add(String(r.id))
+   mids.add(id)
+  }else if((r.self===true||['self','assistant','bot'].includes(String(r.senderId)))&&
+     inRange(r.ts)&&!idx.sent.get(id))pending.push(r)
+ }
+ return pending.some(r=>same(r.recipientId,by)||same(r.replyTargetId,by)||
+   r.replyLocal!=null&&mine.has(String(r.replyLocal))||
+   r.replyMessageId!=null&&mids.has(String(r.replyMessageId)))
 }
 export function delivery(store,key,e,idx,scope){
  const mid=shortId(e?.deliveryId)
- if(!idx.ready||!mid||idx.sent.get(mid)!==e||idx.ids.get(e.id)!==e||!good(e)||!scope.visible(e)||!e.recipientId||
+ if(!idx.ready||!mid||(idx.live.get(mid)?.length||0)>1||idx.sent.get(mid)!==e||idx.ids.get(e.id)!==e||!good(e)||!scope.visible(e)||!e.recipientId||
    !e.sourceId||suppressed(store,key,e.sourceId)||!publicWords(e.text)||!e.tags?.includes('回执:送达')||
    !e.verified?.startsWith('sha256:')||!store.verifySelf(key,e.id,e.text))return false
  return (idx.live.get(mid)||[]).every(r=>good(r)&&(r.self===true||['assistant','bot','self'].includes(String(r.senderId)))&&
@@ -68,8 +124,8 @@ export function checkPair(store,key,idx,e,by,scope,at){
   !good(p)||!scope.visible(p)||!publicWords(p.text)||!Number.isSafeInteger(p.at)||!Number.isSafeInteger(e.at)||
   p.at>e.at||e.at>at||e.at-p.at>1800000||suppressed(store,key,p.sourceId)||!delivery(store,key,e,idx,scope))return
  const mid=p.sourceId.slice(('in:'+by+':').length)
- if(!mid||(idx.live.get(mid)||[]).some(r=>!good(r)||r.self||!same(r.senderId,by)||authored(r)!==p.text||r.ts!=null&&r.ts!==p.at))return
- if((p.archived||e.archived)&&(!idx.live.has(mid)||!idx.live.has(String(e.deliveryId))))return
+ if(!mid||(idx.live.get(mid)?.length||0)>1||(idx.live.get(mid)||[]).some(r=>!good(r)||r.self||!same(r.senderId,by)||authored(r)!==p.text||r.ts!=null&&r.ts!==p.at))return
+ if((p.archived||e.archived||idx.bounded)&&(!idx.live.has(mid)||!idx.live.has(String(e.deliveryId))))return
  return p
 }
 const blank={isolate:true,hint:'没有足够的本轮证据。需要时请对方提示关键词，不能把别人的话或更早的回答当作最近一句。'}
@@ -107,6 +163,7 @@ export function continuity(store,key,actor,q,scope,ctx,budget){
  options.sort((a,b)=>b.at-a.at)
  if(direct&&options.length!==1)return blank
  if((last||dependent)&&(!options.length||uncertain>=options[0].at||!direct&&options[1]?.at===options[0].at))return blank
+ if(!direct&&(last||dependent)&&!measure&&newerDeliveryGap(idx,by,options[0].at,at))return blank
  const chosen=[]
  for(const e of options){
   if(!last&&!dependent&&!direct){

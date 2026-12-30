@@ -91,6 +91,20 @@ function findEchoTarget(events, { body, at }) {
   return null;
 }
 
+// Intentions can become true again. A later, separately identified
+// statement by its author after an explicit change is a new source,
+// even when its words match a recent group echo. No inferred state is
+// persisted and a different speaker's repetition is still an echo.
+function restatedAfterChange(events, earlier, speakerId, sourceId, at, body) {
+  if (!speakerId || !sourceId || !earlier.sourceId || earlier.speakerId !== speakerId ||
+      earlier.sourceId === sourceId || !Number.isSafeInteger(at) || earlier.at >= at ||
+      !/(?:我|本人|自己).{0,10}(?:想|要|希望|等|准备|决定|计划|打算|盼|期待|安排|负责|会去|会来|来做|得去|愿意)/u.test(body)) return false;
+  const since = Math.max(earlier.at, earlier.lastRepeatAt ?? earlier.at);
+  return events.slice(-240).some((e) => e && e.sourceId && e.speakerId === speakerId &&
+    e.at > since && e.at < at && !e.archived && !e.removed &&
+    /(?:不再|不要|不想|不希望|不准备|不打算|不期待|不等|不盼|取消|算了|暂停|暂缓|先停|放弃|作废|改成|改用|换成|换了|改主意|还是别|撤销|交给|转交|改由|推迟|延期)/u.test(e.groupBody ?? e.text));
+}
+
 function groupRetention(events, perMember, limit) {
   if (perMember < 1 || limit < 1) return new Set();
   const members = new Map();
@@ -406,7 +420,7 @@ export class MemoryStore {
       && (kind === KIND.STATEMENT || kind === KIND.EMOTION) && !groupPersonalFact(body, who)
       && !/我(?:来|先|准备|已|已经|正在|要|打算|没|还没|刚|刚刚|在)?(?:画|做|写|修|编|剪|负责|垫|付|完成|交付|发给|提交)/u.test(body)) {
       const echo = findEchoTarget(chat.events, { body, at });
-      if (echo) {
+      if (echo && !restatedAfterChange(chat.events, echo, speakerId, sourceId, at, body)) {
         echo.repeatCount = (echo.repeatCount ?? 1) + 1;
         echo.lastRepeatAt = at;
         if (speakerId && speakerId !== echo.speakerId) {

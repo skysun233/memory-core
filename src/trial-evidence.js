@@ -15,9 +15,12 @@ export function authored(entry) {
 
 export function drinkChange(s) {
   if(temporary(s) || /[?？]|听说|如果|可能|打算|想喝|想试|据说|说我|假如|也喜欢|偶尔/u.test(s))return null;
+  const correction=/^(?:我)?(?:改主意了|改口了?|改变主意了|刚才说错了|说错了|纠正一下|更正一下|更正)[，,：:\s]+(?:我)?/u
+  const corrected=correction.test(s)
+  if(corrected)s='我'+s.replace(correction,'')
   const m=/^我(?:现在|已经|后来|以后|一直|平时|最近|从今以后|现在已经)?(改喝|改成喝|换成喝|只喝|最喜欢喝|最爱喝|爱喝|喜欢喝|不喝|不再喝|不喜欢喝|开始喜欢喝|最喜欢|喜欢|改成)([\p{L}]{1,12}?)(?:了|啦|哦)?[。！!]*$/u.exec(s);
   if(!m || !/(?:茶|咖啡|牛奶|可乐|果汁|豆浆|汽水|乌龙|龙井|普洱|拿铁|美式|白开水|酸奶|柠檬水|苏打水)$/u.test(m[2]))return null;
-  return {value:m[2],negative:m[1].startsWith('不'),reset:/改|换|只喝|最/.test(m[1])};
+  return {value:m[2],negative:m[1].startsWith('不'),reset:corrected||/改|换|只喝|最/.test(m[1])};
 }
 
 const blank={prompt:null,used:[]};
@@ -70,6 +73,11 @@ export function preferenceAnswer(events,q,now,budget){
 }
 
 export function sentStatus(entry){
+  const ack=entry.receipt
+  if(ack?.recalled||ack?.withdrawn||ack?.revoked||ack?.revokedAt||ack?.deleted||
+     ['revoked','withdrawn','recalled','retracted','deleted'].includes(ack?.status)||
+     ['withdrawn','recalled','retracted','deleted'].includes(entry.status))return '撤回'
+  if(ack?.failed||ack?.success===false||ack?.ok===false||['failed','error'].includes(ack?.status))return '失败'
   if(entry.recalled||entry.revoked||entry.revokedAt||entry.withdrawn||entry.retracted||entry.status==='revoked')return '撤回';
   if(entry.draft||entry.pending||['draft','pending','queued','sending'].includes(entry.status))return '待发';
   if(entry.failed||entry.ok===false||entry.success===false||['failed','error'].includes(entry.status))return '失败';

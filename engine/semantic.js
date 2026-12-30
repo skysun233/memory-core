@@ -290,6 +290,46 @@ export class SemanticService {
     return this.embedSync(texts);
   }
 
+  // Only for explicit, already scoped requests. Recent rows can be in the
+  // background queue or may have arrived before setup finished. Rank a small
+  // incomplete pool in one bounded WASM batch. It never changes the persisted
+  // index, never opens an alternative provider and never returns half a pool.
+  explicitCandidates(events, query, limit = 48) {
+    if (!this.ready || this.backend!=='wasm' || !this.index || !Array.isArray(events) ||
+        !events.length || events.length>48 || typeof query!=='string' || !query.trim() ||
+        query.length>128 || /[“”「」『』"‘’]/u.test(query) || Date.now()<this.retryAfter) return [];
+    const fence=characterFence(query,this.han);
+    const cold=[], rows=[];
+    for (const event of events) {
+      if (!event?.id || typeof event.text!=='string' || !event.text || (fence&&!fence(event))) return [];
+      const key=vectorKey(event);
+      if (this.index.has(key)) rows.push({event,vector:this.index.get(key)});
+      else {
+        rows.push({event,offset:cold.length+1});
+        cold.push(event.text);
+      }
+    }
+    if (!cold.length) return this.vectorCandidates(events,query,limit);
+    if (cold.length>6 || cold.reduce((n,t)=>n+t.length,0)>560) {
+      // Preserve the normal asynchronous catch-up for larger batches. A
+      // partly ranked result must not be used for an explicit recollection.
+      if (this.warmQueue.length<128) this.warm(rows.filter(r=>r.offset).slice(-16).map(r=>r.event));
+      return [];
+    }
+    this.queryStats.calls++;
+    const texts=[this.queryPrefix?this.queryPrefix+query:query,...cold];
+    const scores=this.embedSync(texts,235);
+    if (!scores || scores.length!==texts.length || scores.some(x=>x?.length!==this.dims)) {
+      this.retryAfter=Date.now()+2000;
+      return [];
+    }
+    this.queryStats.inferred++;
+    this.noteRanking('explicitBatch',cold.length);
+    const ranks=rows.map(({event,vector,offset})=>({event,score:cosine(scores[0],vector??scores[offset])}));
+    if (!ranks.every(x=>Number.isFinite(x.score))) return [];
+    return ranks.sort((a,b)=>b.score-a.score).slice(0,limit).map((x,rank)=>({...x,rank}));
+  }
+
   vectorCandidates(events, query, limit = 100) {
     if (!this.ready || !Array.isArray(events) || !events.length || this.backend==='gateway') return [];
     this.queryStats.calls++;

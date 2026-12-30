@@ -5,6 +5,7 @@ import {safeTrigger} from '../exchange.js'
 import {groupSourceId} from '../group-memory.js'
 import {authored} from '../trial-evidence.js'
 import {groupHistoryIsPrivate,serviceNotice} from './guard.mjs'
+import {narrative,carriesContent} from './ambient-purpose.mjs'
 import {sameTopic,evidenceType} from './turn.mjs'
 import {reviewPairs} from './reply-review.mjs'
 import {replyChallenge,dialogueAdvice,lightTurn,localFocus} from './dialogue-flow.mjs'
@@ -114,6 +115,7 @@ export function continuation(store,key,actor,query,ctx,scope,budget){
  for(const e of (direct?hits:sameTopic(query,hits)).sort((a,b)=>b.at-a.at)){
   const t=e.groupBody??e.text
   if(!t||t.length>160||names.has(t)||t.length+size+16>budget)continue
+  if(!direct&&narrative(query)&&!carriesContent(query,t))continue
   selected.unshift(e);names.add(t);size+=t.length+16
   if(selected.length===limit)break
  }

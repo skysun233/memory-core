@@ -40,7 +40,28 @@ export function recallLimits(rows,speaker,now=Date.now(),cutoff,aliases=[]){
  const all=!!latest.get('')?.pause
  return {all,topics,blocks:value=>all||topics.some(t=>norm(value).includes(t))}
 }
-export const invalidSource=e=>!!(e?.recalled||e?.revoked||e?.revokedAt||e?.editedAt||e?.withdrawn||e?.retracted||e?.deleted||e?.replaced)
+export const invalidSource=e=>!!(e?.recalled||e?.revoked||e?.revokedAt||e?.editedAt||e?.edited||e?.withdrawn||e?.retracted||e?.deleted||e?.replaced)
+// Never turn a relay, an unknown author or a veto into a personal fact.
+// Withdrawal is handled separately so its original event can still be hidden.
+// A transport role is only a veto. It must never grant the author or
+// delivery status on its own. QQ membership ranks (e.g. admin) are separate.
+export function roleConflict(e,outbound=false){
+ if(!e)return true
+ const own=outbound===true||e.self===true||/^(?:self|assistant|bot)$/iu.test(String(e.senderId??'').trim())
+ for(const value of [e.role,e.messageRole,e.authorRole]){
+  if(value==null||value==='')continue
+  if(typeof value!=='string')return true
+  const role=value.normalize('NFKC').trim().toLowerCase()
+  if(['system','tool','developer','function','service','system_message'].includes(role)||
+    !own&&['self','assistant','bot','model','ai','agent','robot'].includes(role)||
+    own&&['user','human','person'].includes(role))return true
+ }
+ return false
+}
+export const blockedOrigin=(e,outbound=false)=>!!(!e||roleConflict(e,outbound)||e.noMemory||e.noRecall||e.noMemberRecall||e.noDialogue||e.removed||
+ e.authorConflict||e.replyConflict||e.quoteConflict||e.deliveryGap||e.private||e.isAnonymous||e.anonymous||
+ e.fromAgent||e.isBot||e.fromBot||e.bot||e.isForward||e.isForwarded||e.forwarded||e.forward||
+ e.isQuote||e.quoted||e.quote||e.quotedText)
 export function suppressed(store,key,id){
  return !!id && !!store.db.withheld?.[keyOf(key,id)]
 }

@@ -45,7 +45,10 @@ export function observePhotos(store,key,entries){
  ;(dest.meta??={}).photoSources=[...records.values()].sort((a,b)=>a.ts-b.ts).slice(-1024)
  return true
 }
-const question=/(?:哪|那|这|上|刚才|之前|昨晚|昨天|前面|刚发|发的|看过|刚刚|最后|上次|高清|图片).{0,10}(?:张|图|照片|截图|看过|是什么)|(?:图里|图中|图上|图片|截图|看图|看清|这张|那张|最后一张)|里面.{0,9}(?:说|写|字|画|内容)/u
+// A direction of perception in a two-party report is not a request
+// to read an image. Explicit media, references and ordinals still win.
+import {directedReport} from './transitions.mjs'
+const question=/(?:哪|那|这|上|刚才|之前|昨晚|昨天|前面|刚发|发的|看过|刚刚|最后|上次|高清|图片).{0,10}(?:(?<![紧夸慌嚣铺扩开主纸印伸声舒])张(?!望|力|扬|罗|开|嘴|贴)|图|照片|截图|看过|是什么)|(?:图里|图中|图上|图片|截图|看图|看清|这张|那张|最后一张)|里面.{0,9}(?:说|写|字|画|内容)/u
 const compare=/(?:上次|昨天|昨晚|之前|旧图|上一张).{0,20}(?:区别|不同|比|一样|变化|清楚)|(?:比较|对比).{0,12}(?:以前|上次|昨天|之前|刚才)/u
 const yesterday=(ts,now)=>new Date(ts).toDateString()===new Date(now-day).toDateString()
 const ambiguous={isolate:true,hint:'图片指向不唯一。简短确认发图人或请对方引用原消息，不要猜图上内容。'}
@@ -57,6 +60,9 @@ export function photoTurn(store,key,actor,ctx,scope,budget){
  const data=store.db.chats[key]?.meta?.photoSources??[]
  const mine=r=>r.by===by
  const direct=hostPhoto(actor)>0,ref=actor.replyMessageId==null?'':String(actor.replyMessageId)
+ if(!direct&&!ref&&directedReport(text))return
+ if(!direct&&!ref&&!data.length&&!/图|相片|照片|张|截图|像素|看清|画面|清晰|照片|发过|拍过|刚发|好看|眼熟/u.test(text)&&
+   /(?:哪[一几]?件|什么|啥|是谁)/u.test(text)&&/我|上个?月|这个月|之前|早些时候/u.test(text))return
  const order=listedPhotos(text)
  const asked=!!order||question.test(text)||/^(好看吗|眼熟吗|能看清吗)[？?！!]*$/u.test(text)
  if(!asked&&!direct&&!ref&&!/用不上|太糊|眼熟|厉害|不错/u.test(text))return

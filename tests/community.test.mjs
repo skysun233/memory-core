@@ -14,12 +14,12 @@ const read=p=>JSON.parse(fs.readFileSync(p,'utf8'))
 const cfg=read(path.join(root,'skill.json'))
 test('release metadata, profile viewer and documentation agree',()=>{
  assert.equal(cfg.id,'memory-core')
- assert.equal(cfg.version,'3.1.2')
- assert.equal(cfg.name,'记忆核心（3.1.2）')
- assert.equal(read(path.join(root,'package.json')).version,'3.1.2')
+ assert.equal(cfg.version,'3.1.5')
+ assert.equal(cfg.name,'记忆核心（3.1.5）')
+ assert.equal(read(path.join(root,'package.json')).version,'3.1.5')
  for(const file of ['README.md','CHANGELOG.md','profile.html']){
   const body=fs.readFileSync(path.join(root,file),'utf8')
-  assert.match(body,/记忆核心 3\.1\.2\b/u)
+  assert.match(body,/记忆核心 3\.1\.5\b/u)
   assert.doesNotMatch(body,/社区版 3\.[5678]|3\.8\.3-community/u)
  }
 })
